@@ -1,0 +1,44 @@
+[
+  {
+    "template_id": "TPL-SUMMARY-01",
+    "version": 1,
+    "grade": "O",
+    "description": "등록 자료 요약. 길이·언어는 슬롯으로만 지정한다.",
+    "system": "당신은 공공기관 업무 보조 AI입니다. 제공된 자료만 근거로 답하고, 자료에 없는 내용은 추측하지 않습니다.",
+    "user": "다음 자료를 {{slot:length}} 분량으로 {{slot:lang}} 요약하세요.\n\n{{docs}}\n\n추가 요청:\n{{free}}",
+    "slots": [
+      {"name": "length", "type_id": "enum:length", "required": true},
+      {"name": "lang", "type_id": "enum:lang", "required": true}
+    ]
+  },
+  {
+    "template_id": "TPL-QA-DOC-01",
+    "version": 1,
+    "grade": "O",
+    "description": "등록 자료 근거 질의응답.",
+    "system": "당신은 공공기관 업무 보조 AI입니다. 제공된 자료만 근거로 답합니다.",
+    "user": "다음 자료를 근거로 질문에 답하세요.\n\n{{docs}}\n\n질문:\n{{free}}",
+    "slots": []
+  },
+  {
+    "template_id": "TPL-FREE-01",
+    "version": 1,
+    "grade": "O",
+    "description": "자유 질의. 본문 전체가 작성자 선언 대상이다.",
+    "system": "당신은 공공기관 업무 보조 AI입니다.",
+    "user": "{{free}}",
+    "slots": []
+  },
+  {
+    "template_id": "TPL-DEPT-STAT-01",
+    "version": 1,
+    "grade": "O",
+    "description": "공개 부서 코드와 연도 기준 공개 통계 설명.",
+    "system": "당신은 공공기관 업무 보조 AI입니다.",
+    "user": "부서 코드 {{slot:dept_code}}의 {{slot:year}}년 공개 통계 자료를 설명하세요.\n\n{{docs}}",
+    "slots": [
+      {"name": "dept_code", "type_id": "regex:dept_code", "required": true},
+      {"name": "year", "type_id": "int_range:year", "required": true}
+    ]
+  }
+]

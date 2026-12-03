@@ -1,0 +1,16 @@
+[project]
+name = "n2sf-gateway-manifest-ref"
+version = "0.1.0"
+description = "N2SF 생성형 AI 연계체계 검증 게이트웨이: C/S/O 등급 매니페스트 참조 구현"
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=42",
+    "jsonschema>=4.20",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["testkit/scenarios"]

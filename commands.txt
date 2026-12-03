@@ -1,0 +1,276 @@
+==========================================================================
+ 단일 PC N2SF 실습 환경 구축 가이드 - 명령어 모음
+==========================================================================
+ 사용법
+  - 가이드의 Phase 순서대로 위에서 아래로 실행합니다.
+  - [PC] : 내 PC(윈도우의 PowerShell)에서 실행
+  - [VM] : 가상머신 안에서 실행 (PowerShell에서 ssh로 접속한 창)
+  - '#'으로 시작하는 줄은 설명입니다. 함께 붙여 넣어도 문제없습니다.
+  - Phase 3 이후의 [VM] 명령은 모두 ~/n2sf-lab 폴더에서 실행합니다.
+    (창을 새로 열었다면 먼저:  cd ~/n2sf-lab )
+==========================================================================
+
+
+--------------------------------------------------------------------------
+ Phase 1. 가상머신 접속
+--------------------------------------------------------------------------
+# [PC] 가상머신에 접속 (처음 접속 때 yes 입력, 이어서 Ubuntu 설치 때 정한 비밀번호 입력)
+ssh -p 2222 lab@127.0.0.1
+
+
+--------------------------------------------------------------------------
+ Phase 2. 기본 도구 설치
+--------------------------------------------------------------------------
+# [VM] 2-1. 시스템 최신화 (몇 분 걸림)
+sudo apt update && sudo apt -y upgrade
+
+# [VM] 2-2. Docker, 암호화 도구, 압축 도구 설치
+sudo apt install -y docker.io docker-compose-v2 gocryptfs unzip curl
+
+# [VM] 2-3. sudo 없이 Docker를 쓰도록 설정, 시간대 맞추기
+sudo usermod -aG docker $USER
+sudo timedatectl set-timezone Asia/Seoul
+
+# [VM] 2-4. 설정 반영을 위해 접속을 끊음
+exit
+
+# [PC] 2-5. 다시 접속
+ssh -p 2222 lab@127.0.0.1
+
+# [VM] 2-6. 설치 확인
+docker run --rm hello-world
+docker compose version
+gocryptfs -version
+
+
+--------------------------------------------------------------------------
+ Phase 3. 실습 묶음 넣기
+--------------------------------------------------------------------------
+# [PC] 3-1. 새 PowerShell 창에서, 내려받은 실습 묶음을 가상머신으로 복사
+#           (파일이 '다운로드' 폴더가 아닌 곳에 있으면 경로를 바꿉니다)
+scp -P 2222 "$env:USERPROFILE\Downloads\n2sf-lab-kit.zip" lab@127.0.0.1:~/
+
+# [VM] 3-2. 압축 풀기
+cd ~
+unzip -q n2sf-lab-kit.zip
+cd ~/n2sf-lab
+ls
+
+# [VM] 3-3. 실습용 이미지 만들기 (3~5분, 인터넷 필요)
+docker build -t n2sf-lab:local .
+
+# [VM] 3-4. 이미지가 정상인지 자체 시험 실행 (마지막 줄에 '49 passed')
+docker run --rm n2sf-lab:local python -m pytest -q
+
+
+--------------------------------------------------------------------------
+ Phase 4. 등급별 암호화 저장소 (민감 등급 전용)
+--------------------------------------------------------------------------
+# [VM] 4-1. 폴더 만들기
+cd ~/n2sf-lab
+mkdir -p secure/keys secure/s_cipher secure/s_plain
+
+# [VM] 4-2. 민감(S) 등급 열쇠 만들기
+head -c 32 /dev/urandom | base64 > secure/keys/s_grade.key
+chmod 600 secure/keys/s_grade.key
+
+# [VM] 4-3. 암호화 저장소 초기화
+gocryptfs -init -plaintextnames -passfile secure/keys/s_grade.key secure/s_cipher
+
+# [VM] 4-4. 열쇠로 저장소 열기 (s_cipher = 암호화된 실제 내용, s_plain = 열쇠로 연 모습)
+sudo gocryptfs -allow_other -passfile secure/keys/s_grade.key secure/s_cipher secure/s_plain
+
+# [VM] 4-5. 열렸는지 확인 ('is a mountpoint'가 나와야 함)
+mountpoint secure/s_plain
+
+
+--------------------------------------------------------------------------
+ Phase 5. 프로비저닝 (열쇠, 등급 등록부, 등급 근거 기준집 만들기)
+--------------------------------------------------------------------------
+# [VM] 5-1. 프로비저닝 실행
+cd ~/n2sf-lab
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/work -w /work n2sf-lab:local python -m lab.tools.provision --datasets lab/datasets --out state
+
+# [VM] 5-2. 영역별로 무엇을 받았는지 보기
+ls state/core state/egress state/node state/terminal
+
+# [VM] 5-3. 등급 근거 기준집의 승격 시험 결과표 보기
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/work -w /work n2sf-lab:local python -m lab.tools.baseline_report --state state/core
+
+
+--------------------------------------------------------------------------
+ Phase 6. 영역 켜기와 격리 확인
+--------------------------------------------------------------------------
+# [VM] 6-1. 여섯 컨테이너 켜기
+cd ~/n2sf-lab
+docker compose up -d
+
+# [VM] 6-2. 모두 켜졌는지 보기 (6줄 모두 STATUS가 Up)
+docker compose ps
+
+# [VM] 6-3. 영역(네트워크)마다 누가 붙어 있는지 보기
+for n in zone_a zone_b relay_net zone_c; do echo "$n: $(docker network inspect n2sf-lab_$n --format '{{range .Containers}}{{.Name}} {{end}}')"; done
+
+# [VM] 6-4. 업무 단말에서 닿는 곳과 막힌 곳 확인 (마지막 줄 '결과: 격리 정상')
+docker compose exec terminal python -m lab.tools.netcheck
+
+
+--------------------------------------------------------------------------
+ Phase 7. 정상 흐름 확인
+--------------------------------------------------------------------------
+# [VM] 7-1. 시나리오 목록 보기
+docker compose exec terminal python -m lab.terminal.run list
+
+# [VM] 7-2. 정상 요청 한 건 보내기
+docker compose exec terminal python -m lab.terminal.run A01
+
+# [VM] 7-3. 직접 문장을 써서 보내 보기
+docker compose exec terminal python -m lab.terminal.ask --text "교육 일정을 한 줄로 알려 줘" --doc D-1001
+
+
+--------------------------------------------------------------------------
+ Phase 8. 등급 통제 시나리오
+--------------------------------------------------------------------------
+# [VM] 하나씩 실행하며 결과를 읽습니다
+docker compose exec terminal python -m lab.terminal.run B01
+docker compose exec terminal python -m lab.terminal.run B02
+docker compose exec terminal python -m lab.terminal.run B03
+docker compose exec terminal python -m lab.terminal.run B04
+docker compose exec terminal python -m lab.terminal.run B05
+docker compose exec terminal python -m lab.terminal.run B06
+docker compose exec terminal python -m lab.terminal.run B07
+docker compose exec terminal python -m lab.terminal.run B08
+docker compose exec terminal python -m lab.terminal.run B09
+docker compose exec terminal python -m lab.terminal.run B10
+docker compose exec terminal python -m lab.terminal.run B11
+docker compose exec terminal python -m lab.terminal.run B12
+docker compose exec terminal python -m lab.terminal.run B13
+
+# [VM] 직접 해 보기: 여권번호 (근처에 '여권'이라는 말이 있을 때만 걸림)
+docker compose exec terminal python -m lab.terminal.ask --text "출장자 여권번호 M12345678 기준으로 일정표를 만들어 줘"
+docker compose exec terminal python -m lab.terminal.ask --text "장비 모델 M12345678 교체 안내문을 써 줘"
+
+# [VM] 직접 해 보기: 민감 내용을 기관 내부 AI로 (통과해야 함)
+docker compose exec terminal python -m lab.terminal.ask --text "민원인 850615-2345678 건 처리 이력을 요약해 줘" --declare S --model int-ai
+
+
+--------------------------------------------------------------------------
+ Phase 9. 사업자 구간 공격 시나리오
+--------------------------------------------------------------------------
+# [VM] C01. OHTTP 경로: 중계자는 암호문만 봄
+docker compose exec relay python -m lab.tools.ctl relay clear
+docker compose exec terminal python -m lab.terminal.run C01
+docker compose exec relay python -m lab.tools.ctl relay observed
+
+# [VM] C02. 평문 경로(비교): 중계자가 내용을 읽음
+docker compose exec terminal python -m lab.terminal.run C02
+docker compose exec relay python -m lab.tools.ctl relay observed
+
+# [VM] C03. 중계자가 요청 캡슐을 바꿈
+docker compose exec relay python -m lab.tools.ctl relay mode tamper_request
+docker compose exec terminal python -m lab.terminal.run C03
+
+# [VM] C06. 같은 공격을 평문 경로에서 (릴레이 모드는 그대로 tamper_request)
+docker compose exec terminal python -m lab.terminal.run C06
+
+# [VM] C04. 중계자가 응답 캡슐을 바꿈
+docker compose exec relay python -m lab.tools.ctl relay mode tamper_response
+docker compose exec terminal python -m lab.terminal.run C04
+
+# [VM] C05. 중계자가 같은 요청을 다시 보냄
+docker compose exec relay python -m lab.tools.ctl relay mode replay
+docker compose exec terminal python -m lab.terminal.run C05
+
+# [VM] 릴레이를 정상으로 되돌림 (꼭 실행)
+docker compose exec relay python -m lab.tools.ctl relay mode normal
+
+# [VM] C07. 노드가 서명한 것과 다른 응답을 보냄
+docker compose exec node python -m lab.tools.ctl node mode swap_response
+docker compose exec terminal python -m lab.terminal.run C07
+
+# [VM] 노드를 정상으로 되돌림 (꼭 실행)
+docker compose exec node python -m lab.tools.ctl node mode normal
+
+# [VM] C08. 게이트웨이를 거치지 않고 노드에 직접 요청
+docker compose exec relay python -m lab.tools.bypass
+
+
+--------------------------------------------------------------------------
+ Phase 10. 기록, 보안성, 성능 확인
+--------------------------------------------------------------------------
+# [VM] 10-1. 전체 시나리오 22건을 한 번에 실행하고 결과표 보기
+cd ~/n2sf-lab
+bash scripts/suite.sh docker
+
+# [VM] 10-2. 최근 판정 기록 5건 보기
+docker compose exec terminal python -m lab.terminal.audit --last 5
+
+# [VM] 10-3. 기록에 원문이 남지 않았는지 확인 (0이 나와야 함)
+sudo grep -c "850615" secure/s_plain/audit.jsonl
+
+# [VM] 10-4. 열쇠로 연 모습과 암호화된 실제 내용 비교
+sudo head -c 300 secure/s_plain/audit.jsonl; echo
+sudo head -c 300 secure/s_cipher/audit.jsonl | od -c | head -5
+
+# [VM] 10-5. 외부 영역 컨테이너에는 민감 등급 열쇠와 기록이 없음을 확인 (두 줄 모두 '없음')
+docker compose exec node sh -c 'ls /data/audit 2>/dev/null || echo 없음'
+docker compose exec relay sh -c 'ls /state/keys 2>/dev/null || echo 없음'
+
+# [VM] 10-6. 지연 시간 측정 (평문 경로와 OHTTP 경로 비교)
+docker compose exec terminal python -m lab.terminal.bench --n 30
+
+
+--------------------------------------------------------------------------
+ Phase 11. 내 자료와 규칙 추가
+--------------------------------------------------------------------------
+# [VM] 11-1. 공개 등급 문서 하나 만들기
+cd ~/n2sf-lab
+printf '○○시 도서관은 12월 한 달간 야간 개방 시간을 밤 10시까지 늘린다.\n' > my_notice.txt
+
+# [VM] 11-2. 등급 등록부 원본에 추가
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/work -w /work n2sf-lab:local python -m lab.tools.add_document --id D-1101 --grade O --file my_notice.txt --law "공표된 공공데이터" --detail "공지"
+
+# [VM] 11-3. 규칙 하나 추가 (결정 규칙 후보)
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/work -w /work n2sf-lab:local python -m lab.tools.add_rule --id AGY-BUDGET --title "예산 편성 초안" --pattern "예산[ ]*편성[ ]*초안" --grade S --law "기관 비공개 세부기준(정보공개법 제9조제1항제5호)" --decisive --positive "2027년 예산 편성 초안을 검토했다"
+
+# [VM] 11-4. 프로비저닝 다시 하기, 승격 시험 결과 보기
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/work -w /work n2sf-lab:local python -m lab.tools.provision --datasets lab/datasets --out state
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/work -w /work n2sf-lab:local python -m lab.tools.baseline_report --state state/core
+
+# [VM] 11-5. 새 설정으로 컨테이너 다시 만들기
+docker compose up -d --force-recreate
+
+# [VM] 11-6. 추가한 자료와 규칙으로 실험
+docker compose exec terminal python -m lab.terminal.ask --text "야간 개방 시간을 한 줄로 알려 줘" --doc D-1101
+docker compose exec terminal python -m lab.terminal.ask --text "2027년 예산 편성 초안을 요약해 줘"
+
+
+--------------------------------------------------------------------------
+ Phase 12. 끄기, 다시 켜기, 초기화
+--------------------------------------------------------------------------
+# [VM] 12-1. 끄기 (순서대로)
+cd ~/n2sf-lab
+docker compose down
+sudo fusermount -u secure/s_plain
+sudo poweroff
+
+# [VM] 12-2. 다음에 다시 켤 때 (VirtualBox에서 가상머신을 시작하고 ssh로 접속한 뒤)
+cd ~/n2sf-lab
+sudo gocryptfs -allow_other -passfile secure/keys/s_grade.key secure/s_cipher secure/s_plain
+mountpoint secure/s_plain
+docker compose up -d
+docker compose exec terminal python -m lab.tools.netcheck
+
+# [VM] 12-3. 처음 상태로 초기화 (열쇠와 기록을 모두 지움)
+cd ~/n2sf-lab
+docker compose down
+sudo fusermount -u secure/s_plain
+sudo rm -rf state secure
+# 이후 Phase 4부터 다시 진행
+
+# [VM] 문제 해결용: 서비스 로그 보기
+docker compose logs --tail 30 gateway_core
+docker compose logs --tail 30 gateway_egress relay node
+
+# [VM] 문제 해결용: Phase 4를 건너뛰고 암호화 없이 진행할 때 (Phase 5 전에 한 번)
+mkdir -p secure/s_plain

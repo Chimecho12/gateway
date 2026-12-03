@@ -1,0 +1,16 @@
+# 실행 중 생기는 상태와 비밀(프로비저닝 열쇠, 암호화 저장소)
+state/
+secure/
+.run/
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+build/
+dist/
+# Node
+node_modules/
+# 도구 작업 폴더
+.tmp/
