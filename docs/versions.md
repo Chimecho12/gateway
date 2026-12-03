@@ -1,0 +1,39 @@
+# 판 고정과 라이선스(NFR-MAI-07, 2026-12-04 기준)
+
+판은 저장소 안 파일에 고정하고, 이 문서는 그 위치와 출처를 모은다. 판을 바꾸면 이 표와 고정한 파일을 같이 고친다.
+
+## 외부 구성요소
+
+| 구성요소 | 고정 판 | 고정 위치 | 라이선스 | 쓰임 |
+|---|---|---|---|---|
+| Keycloak | `quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` | `docker-compose.yml`(keycloak, `--profile iam`) | Apache-2.0 | ICAM 모사(FR-LAB-01). 개발 모드(start-dev), realm `config/iam/n2sf-realm.json` |
+| Python 기반 이미지 | `python:3.12-slim` (색인 다이제스트 `sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016`, 2026-12-04 조회) | `Dockerfile`, `Dockerfile.node`(`--build-arg BASE=python:3.12-slim@sha256:...` 로 고정 가능) | PSF-2.0(Python), 이미지 안 Debian 패키지는 각자 | 모든 서비스 공통 |
+| Presidio | `presidio-analyzer==2.2.366` | `requirements-dlp.txt` | MIT | dlp-svc 선택 엔진(w2-dev-a). 설치하지 않아도 기본 시험 통과 |
+| 공개 소형 언어 모델 gpt2 | `openai-community/gpt2` 리비전 `607a30d783dfa663caf39e06633721c8d4cfcd7e`, `model.safetensors` SHA-256 `248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707`(548,105,171 바이트) | `backend/node/serving/engine.py` `PINS["gpt2"]` | MIT | 노드 서빙(FR-LAB-07), 승인 모델 해시 |
+| 공개 소형 언어 모델 distilgpt2 | `distilbert/distilgpt2` 리비전 `2290a62682d06624634c1f46a6ad5be0f47f38aa`, `model.safetensors` SHA-256 `e1ff18884359fe8beb795a5f414feb85a6ce3d929ad019c0d958c039d2b94a1b`(352,824,413 바이트) | `PINS["distilgpt2"]` | Apache-2.0 | R01 승인되지 않은 모델(D-DRF) |
+| transformers / torch / safetensors / tokenizers / huggingface_hub / numpy | 5.25.1 / 2.15.0(CPU) / 0.8.0 / 0.23.3 / 2.5.0 / 2.5.5 | `requirements-node.txt` | Apache-2.0 / BSD-3-Clause / Apache-2.0 / Apache-2.0 / Apache-2.0 / BSD-3-Clause | 노드 서빙 선택 의존성. 기본 requirements.txt 에 없음 |
+| OHTTP 구현 | 저장소 안 `backend/ohttp`(RFC 9458 캡슐, RFC 9292 Binary HTTP), HPKE 는 `pyhpke==0.6.5` | `requirements.txt` | 저장소 코드 / MIT(pyhpke) | KEM 0x0020(X25519), KDF 0x0001(HKDF-SHA256), AEAD 0x0001(AES-128-GCM) |
+| cryptography | 51.0.0 | `requirements.txt` | Apache-2.0 또는 BSD-3-Clause | Ed25519 서명, HPKE 하부 |
+| FastAPI / Starlette / uvicorn / httpx / pydantic | 0.165.1 / 1.10.0 / 0.55.0 / 0.29.0 / 2.14.4 | `requirements.txt` | MIT / BSD-3-Clause / BSD-3-Clause / BSD-3-Clause / MIT | 서비스·HTTP |
+| PyJWT / jsonschema / PyYAML / pytest | 2.15.1 / 4.26.0 / 6.0.4 / 9.2.0 | `requirements.txt` | MIT / MIT / MIT / MIT | OIDC 검증, 스키마, 설정, 시험 |
+| DeepProve | 미사용 | - | 미사용, 조건 확인 필요 | 노드 증명 후보. 이번 범위에서 쓰지 않음 |
+| osquery | 미사용 | - | 미사용, 조건 확인 필요 | 단말 상태 수집 후보. 이번 범위에서 쓰지 않음 |
+
+## 모델 받기와 확인
+
+```bash
+pip install -r requirements.txt -r requirements-node.txt
+python -m backend.node.serving.fetch gpt2 --out lab/models/hf/gpt2
+python -m backend.node.serving.fetch distilgpt2 --out lab/models/hf/distilgpt2
+```
+
+받은 뒤 `model.safetensors` 의 SHA-256 이 위 값과 다르면 도구가 파일을 지우고 실패한다. 서빙은 `trust_remote_code` 를 쓰지 않고 safetensors 만 읽으며(`use_safetensors=True`, `local_files_only=True`), 출력은 greedy 32~64 토큰, 입력은 앞쪽을 잘라 256 토큰 이하로 맞춘다. `lab/models/hf/`, `*.safetensors`, `*.bin` 은 `.gitignore` 에 있다.
+
+## 같은 입력 10회 같은 출력(EV04)
+
+`N2SF_GPT2_DIR=lab/models/hf/gpt2 pytest -m heavy testkit/scenarios/test_serving.py` 로 확인한다. 2026-12-04 에 위 판으로 2건 통과(gpt2 10회 같은 출력, distilgpt2 해시가 승인 해시와 다름).
+
+## 라이선스 메모
+
+- gpt2(MIT)와 distilgpt2(Apache-2.0)는 모델 카드의 표기를 따랐다. 가중치는 저장소에 넣지 않으므로 재배포 의무는 생기지 않는다.
+- Keycloak realm 파일의 비밀번호는 시험용(TEST PASSWORD)이며 실제 운영에 쓰지 않는다.

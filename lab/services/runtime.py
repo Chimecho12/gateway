@@ -11,6 +11,7 @@ from pathlib import Path
 
 from backend.catalog.store import CatalogStore
 from backend.common.policy import load_bundle
+from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
 from backend.common.refs import InstitutionRefs
 from backend.common.telemetry import TelemetryEmitter
 from backend.gateway.core.auth import OidcConfig, TokenVerifier
@@ -68,7 +69,10 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
     registry = RegistryStore.build(read_json(state / "registry.json"), load_documents(state), load_ring(state / "rings" / "classifier.json"))
     policy_ring = load_ring(state / "rings" / "policy.json")
     bundle = load_bundle(read_json(state / "policy" / "policy_bundle.json"), policy_ring)
-    policy = PolicyStore(bundle, policy_ring, state / "policy" / "policy_status.json")
+    live = Path(config.POLICY_LIVE_DIR) if config.POLICY_LIVE_DIR else None
+    status_path = (live or state / "policy") / STATUS_FILE
+    watch = BundleWatcher(live / BUNDLE_FILE, policy_ring, bundle) if live else None
+    policy = PolicyStore(bundle, policy_ring, status_path, watch)
     store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR)
     telemetry = TelemetryEmitter(config.PATHMON_URL, "core")
     pipeline = GatewayPipeline(

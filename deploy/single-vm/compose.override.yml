@@ -1,0 +1,14 @@
+# 단일 VM: 기존 22건 회귀 환경(docker-compose.yml) + 추가 컨테이너(pathmon 8086, control 8087, 선택 keycloak).
+# 이 덮어쓰기는 VM 호스트(실험자)에서 공격·관제 시나리오(bash scripts/attacks.sh docker)를 돌릴 때만 더한다.
+# core 를 127.0.0.1:8080 으로 연다. ops 망은 NAT(마스커레이드)를 끈 브리지라 core 가 이 망으로 밖에 나가지 못한다.
+# 22건 회귀(bash scripts/suite.sh docker)만 돌릴 때는 필요 없다(단말 컨테이너 안에서 돈다).
+networks:
+  ops:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.bridge.host_binding_ipv4: "127.0.0.1"
+
+services:
+  gateway_core:
+    ports: ["127.0.0.1:8080:8080"]
+    networks: [zone_a, zone_b, ops]

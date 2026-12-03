@@ -25,7 +25,10 @@ def build_evidence(
     model_id: str,
     model_hash: str,
     clock: Callable[[], float] = time.time,
+    nonce: str | None = None,
+    processed_at: int | None = None,
 ) -> dict:
+    """nonce·processed_at 을 따로 주는 것은 공격 훅(R02 오래된 증거 재사용) 시험에서만 쓴다."""
     return sign_detached(
         key,
         {
@@ -36,8 +39,8 @@ def build_evidence(
             "model_id": model_id,
             "model_hash": model_hash,
             "node_kid": key.key_id,
-            "nonce": cert["nonce"],
-            "processed_at": int(clock()),
+            "nonce": cert["nonce"] if nonce is None else nonce,
+            "processed_at": int(clock()) if processed_at is None else int(processed_at),
         },
     )
 

@@ -10,6 +10,8 @@
   terminal : 카탈로그(공개), 사용자 선언 서명 키, 자료 사본
   issuer   : 시험 발급자 비밀 JWK(실제 Keycloak 을 대신하는 실습용)
   admin    : 정책 서명 키(관리자, control 이 정지 해제 서명에 쓴다)
+  pathmon  : 정책 묶음(서명본)과 정책 검증 공개키, OHTTP 공개 키 설정(상태 화면용)
+  control  : 정책 묶음(서명본)과 정책 검증 공개키, 시험 발급자 JWKS, 행위자 참조용 HMAC 키
 
 실행: python -m lab.tools.provision --datasets lab/datasets --out state
 """
@@ -138,9 +140,21 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     for doc_id, d in docs.items():
         (term / "documents").mkdir(parents=True, exist_ok=True)
         (term / "documents" / f"{doc_id}.txt").write_text(d["content"], encoding="utf-8")
+    pathmon = out / "pathmon"  # 경계 VM 내부 관제(8086): 정책 묶음·검증 공개키·OHTTP 공개 키 설정만
+    write_json(pathmon / "policy" / "policy_bundle.json", bundle)
+    write_json(pathmon / "rings" / "policy.json", [policy_admin.verify_key().to_record()])
+    write_json(pathmon / "ohttp_key_config.json", {"key_id": config.OHTTP_KEY_ID, "key_config": b64(ohttp_config)})
+    control = out / "control"  # 관리망 제어(8087): 정책 묶음·검증 공개키·관리자 토큰 검증값·행위자 참조용 HMAC 키
+    write_json(control / "policy" / "policy_bundle.json", bundle)
+    write_json(control / "rings" / "policy.json", [policy_admin.verify_key().to_record()])
+    write_json(control / "oidc" / "jwks.json", issuer_jwks)
+    write_json(control / "oidc" / "config.json", {"issuer": issuer.ISSUER, "audience": issuer.AUDIENCE, "algorithms": [issuer.ALGORITHM], "allowed_roles": ["n2sf-user", "n2sf-admin"]})
+    write_json(control / "keys" / "actor_hmac.json", {"key": b64(os.urandom(32))})
     (out / "relay").mkdir(parents=True)
     write_json(out / "issuer" / issuer.KEY_FILE, issuer_private)
     write_json(out / "admin" / "keys" / "policy_signing.json", policy_admin.to_record())
+    for live in ("policy_live", "obs", "control_data"):  # Compose 가 붙이는 쓰기 폴더(운영 중 정책, 시험 관측, control 이력)
+        (out / live).mkdir(parents=True, exist_ok=True)
 
     decisive = [r["spec"]["rule_id"] for r in baseline["rules"] if r["strength"] == "DECISIVE"]
     return {
@@ -166,7 +180,7 @@ def main() -> None:
     print(f"  등급 근거 기준집: 규칙 {summary['rules_total']}개 중 결정 규칙 {len(summary['decisive_rules'])}개")
     print("  결정 규칙: " + ", ".join(summary["decisive_rules"]))
     print(f"  정책 묶음: {summary['policy_version']} (경로 ② 실험 정책 {'켬' if summary['experimental_ohttp_only'] else '끔'})")
-    print(f"  영역별 폴더: {args.out}/core, dlp, egress, node, node_int, terminal, relay, issuer, admin")
+    print(f"  영역별 폴더: {args.out}/core, dlp, egress, node, node_int, terminal, relay, issuer, admin, pathmon, control")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,52 @@
+"""OpenAI 호환 최소 서빙 API(FR-LAB-06). 노드 안 127.0.0.1 에만 묶는다.
+
+  POST /v1/chat/completions  {"model"?, "messages": [...], "max_tokens"? (32~64)} -> chat.completion
+  GET  /v1/models            {"data": [{"id", "object": "model", "model_hash"}]}
+  GET  /healthz
+탐욕 디코딩이라 같은 입력에는 같은 출력이 나온다(EV04). 응답 id 는 입력·출력 해시로 만든다(시각 없음).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from .engine import Engine, clamp_tokens, validate_messages
+
+MAX_BODY = 64 * 1024
+
+
+def create_app(engine: Engine) -> FastAPI:
+    app = FastAPI(title="node-serving")
+
+    @app.get("/healthz")
+    async def healthz():
+        return {"ok": True, "model_id": engine.model_id, "model_hash": engine.model_hash, "kind": getattr(engine, "kind", "?")}
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [{"id": engine.model_id, "object": "model", "model_hash": engine.model_hash}]}
+
+    @app.post("/v1/chat/completions")
+    async def chat(request: Request):
+        raw = await request.body()
+        if len(raw) > MAX_BODY:
+            return JSONResponse({"error": {"code": "too_large"}}, status_code=413)
+        try:
+            body = json.loads(raw)
+            messages = validate_messages(body.get("messages"))
+            n = clamp_tokens(body.get("max_tokens"))
+        except (ValueError, TypeError, AttributeError):
+            return JSONResponse({"error": {"code": "bad_request"}}, status_code=400)
+        text = engine.generate(messages, n)
+        digest = hashlib.sha256(json.dumps([messages, text], ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
+        return {
+            "id": f"chatcmpl-{digest}",
+            "object": "chat.completion",
+            "model": engine.model_id,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "length"}],
+        }
+
+    return app

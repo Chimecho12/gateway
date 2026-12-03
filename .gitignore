@@ -14,3 +14,9 @@ dist/
 node_modules/
 # 도구 작업 폴더
 .tmp/
+# 내려받은 공개 모델 가중치(저장소에 넣지 않는다. backend.node.serving.fetch 로 받는다)
+lab/models/hf/
+*.safetensors
+*.bin
+# VM 별 실제 환경 변수(예시는 deploy/**/.env.example)
+.env

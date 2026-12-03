@@ -1,0 +1,95 @@
+{
+  "realm": "n2sf",
+  "displayName": "N2SF 실습 ICAM 모사(FR-LAB-01)",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "rememberMe": false,
+  "loginWithEmailAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 900,
+  "ssoSessionMaxLifespan": 3600,
+  "defaultSignatureAlgorithm": "RS256",
+  "roles": {
+    "realm": [
+      {"name": "n2sf-user", "description": "업무 단말 사용자. 게이트웨이 요청과 재개 요청 작성"},
+      {"name": "n2sf-admin", "description": "관리자. 목적지 정지·재개 승인(작성자와 다른 계정만, GOV-POL-01)"}
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "n2sf-gateway",
+      "name": "N2SF 게이트웨이(토큰 대상 aud 전용)",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "protocol": "openid-connect"
+    },
+    {
+      "clientId": "n2sf-terminal",
+      "name": "업무 단말(공개 클라이언트)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": ["http://127.0.0.1/*", "http://localhost/*"],
+      "webOrigins": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "300",
+        "post.logout.redirect.uris": "http://127.0.0.1/*"
+      },
+      "protocol": "openid-connect",
+      "defaultClientScopes": ["basic", "roles"],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "audience n2sf-gateway",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "n2sf-gateway",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "scopeMappings": [
+    {"client": "n2sf-terminal", "roles": ["n2sf-user", "n2sf-admin"]}
+  ],
+  "users": [
+    {
+      "username": "lab-user",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Lab",
+      "lastName": "User",
+      "attributes": {"n2sf_note": ["시험 계정. 아래 비밀번호는 시험용(TEST PASSWORD)이며 실제 운영에 쓰지 않는다"]},
+      "credentials": [{"type": "password", "value": "TEST-PASSWORD-lab-user-not-for-production", "temporary": false}],
+      "realmRoles": ["n2sf-user"]
+    },
+    {
+      "username": "lab-admin",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Lab",
+      "lastName": "Admin",
+      "attributes": {"n2sf_note": ["시험 계정. 아래 비밀번호는 시험용(TEST PASSWORD)이며 실제 운영에 쓰지 않는다"]},
+      "credentials": [{"type": "password", "value": "TEST-PASSWORD-lab-admin-not-for-production", "temporary": false}],
+      "realmRoles": ["n2sf-admin", "n2sf-user"]
+    }
+  ]
+}

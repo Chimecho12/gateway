@@ -1,0 +1,36 @@
+# deploy/vm/relay — 중계 사업자 VM
+
+| 항목 | 값 |
+|---|---|
+| VM | n2sf-relay(SSH 127.0.0.1:2234). CPU 1, 메모리 1024MB |
+| 어댑터 | 1 NAT, 2 n2sf-ext(enp0s8), 3 n2sf-cloud(enp0s9) |
+| 컨테이너 | relay 10.20.1.20(relay_net) / 10.30.1.20(zone_c) |
+| 파일 | `compose.override.yml`, `.env.example` |
+
+차단 규칙(n2sf-guard)은 켜지 않는다. 컨테이너가 macvlan 에만 붙어 인터넷 경로가 없고, NAT 어댑터는 실험자의 SSH 접속에만 쓴다.
+
+## 올리는 순서
+
+```bash
+cd ~/n2sf-lab
+cp deploy/vm/relay/.env.example .env
+# 이 VM 에는 state/relay 와 state/obs 만 남긴다(나머지 state/* 와 secure 는 지운다)
+bash deploy/vm/common/clock-sync.sh
+docker compose up -d
+```
+
+## 확인 명령
+
+```bash
+docker compose config --quiet && echo "relay 정상"
+docker compose config | grep parent                                  # enp0s8, enp0s9 두 줄
+docker compose exec relay python -m lab.tools.ctl relay mode normal  # 실험자 콘솔(이 VM 안에서만, FR-OPS-06)
+docker compose exec relay python -m lab.tools.ctl relay obs          # 최근 관측(본문 해시·바이트 수·기관 식별 필드 이름만)
+ls state/obs                                                         # relay-lab-1.jsonl
+```
+
+PC 에서 관측 기록을 관리망 control 로 올린다(경계 VM 과 외부 VM 사이에 새 경로를 만들지 않는다):
+
+```bash
+python -m lab.tools.collect_observations --mode vm --ssh relay=2234 --ssh node=2235 --control http://192.168.60.10:8087
+```

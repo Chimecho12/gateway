@@ -1,0 +1,17 @@
+# /etc/n2sf/guard.nft : n2sf_guard 표만 다룬다(Ubuntu 기본 nftables 서비스는 끈다. 기본 설정이 Docker 규칙까지 지우기 때문).
+# 1) VM 의 NIC 사이로 패킷을 넘기지 않는다(enp0s3 NAT, enp0s8·enp0s9 내부망, enp0s10 관리망).
+# 2) NAT 어댑터(enp0s3)로는 새 연결을 내보내지 않는다. 호스트에서 들어오는 SSH 응답은 기존 연결이라 통과한다.
+# gw·term 에서만 켠다(n2sf-guard.service). relay·node 는 컨테이너가 macvlan 에만 붙어 인터넷 경로가 없다.
+table inet n2sf_guard
+delete table inet n2sf_guard
+table inet n2sf_guard {
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    iifname { "enp0s3", "enp0s8", "enp0s9", "enp0s10" } oifname { "enp0s3", "enp0s8", "enp0s9", "enp0s10" } drop
+    oifname "enp0s3" ct state new drop
+  }
+  chain output {
+    type filter hook output priority 0; policy accept;
+    oifname "enp0s3" ct state new drop
+  }
+}

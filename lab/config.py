@@ -19,6 +19,15 @@ NODE_ROLE = os.environ.get("N2SF_NODE_ROLE", "ext")  # ext(외부 O등급 AI) | 
 NODE_ACCEPT_UNCERTIFIED = os.environ.get("N2SF_NODE_ACCEPT_UNCERTIFIED", "0") == "1"  # 경로 ② 실험 때만 1
 SELF_URL = os.environ.get("N2SF_SELF_URL", "http://127.0.0.1:8080")
 HTTP_TIMEOUT = float(os.environ.get("N2SF_HTTP_TIMEOUT", "20"))
+OBS_DIR = os.environ.get("N2SF_OBS_DIR", "")  # 시험 관측 기록(JSONL) 폴더. 비우면 메모리에만(FR-PTH-10, 실제 운영에서는 볼 수 없음)
+OBSERVER_ID = os.environ.get("N2SF_OBSERVER_ID", "")  # 관측자 이름(relay-lab-1, node-ext 등). 비우면 역할 이름
+# 운영 중 정책(서명된 실험 정책 판 policy_bundle.json, 정지·재개 상태 policy_status.json)을 두는 쓰기 가능 폴더.
+# 비우면 core 상태 폴더 policy/ 의 상태 파일만 쓴다. Docker 에서는 core·egress·pathmon·control 이 함께 붙이는 볼륨이다.
+POLICY_LIVE_DIR = os.environ.get("N2SF_POLICY_LIVE_DIR", "")
+CORE_STATE = os.environ.get("N2SF_CORE_STATE", "")  # POLICY_LIVE_DIR 가 없을 때 pathmon·control 이 쓸 core 상태 폴더(policy/policy_status.json)
+CONTROL_DATA = os.environ.get("N2SF_CONTROL_DATA", "/data/control")  # control 승인 이력·시험 관측 보관 폴더
+POLICY_SIGNING_KEY = os.environ.get("N2SF_POLICY_SIGNING_KEY", "")  # control 이 재개 서명에 쓰는 정책 서명 키 파일(비우면 STATE/../admin)
+CONTROL_URL = os.environ.get("N2SF_CONTROL_URL", "")  # 관리망 control(8087). 수집기가 관측 기록을 올리는 곳
 TERMINAL_ID = os.environ.get("N2SF_TERMINAL_ID", "TERM-LAB-001")
 
 # OIDC(FR-GW-03). 비우면 provision 이 core 상태 폴더 oidc/ 에 쓴 시험 발급자 값을 쓴다.

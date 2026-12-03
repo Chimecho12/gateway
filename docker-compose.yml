@@ -3,10 +3,13 @@
 # 서비스는 자기 영역의 네트워크에만 붙는다. 두 영역에 걸친 서비스만 영역 사이를 이어 준다.
 #
 #   zone_a(업무망, 민감)  : terminal ─ gateway_core
-#   zone_b(연계체계)      : gateway_core ─ gateway_egress, node_int(기관 내부 AI), dlp(내용 판정, 8085)
-# pathmon(8086)·control(8087)은 w2-dev-b 가 zone_b 에 붙인다. N2SF_PATHMON_URL 을 주면 core·egress 가 이벤트를 보낸다.
+#   zone_b(연계체계)      : gateway_core ─ gateway_egress, node_int(기관 내부 AI), dlp(내용 판정, 8085), pathmon(관제, 8086)
 #   relay_net(외부 사업자): gateway_egress ─ relay
 #   zone_c(외부 AI, 공개) : relay ─ node
+#   mgmt(관리망)          : control(8087) 만. 호스트 127.0.0.1:8087 로만 연다(internal 이 아닌 유일한 망)
+# 운영 중 정책(실험 정책 판·정지/재개 상태)은 ./state/policy_live 를 core·egress(읽기), pathmon·control(쓰기)이 함께 붙인다.
+# relay·node 의 시험 관측 기록은 ./state/obs 에 남고, 호스트 수집기가 읽어 control 로 올린다(실제 운영에서는 볼 수 없음).
+# keycloak(ICAM 모사)은 --profile iam 일 때만 뜬다. 쓰지 않으면 core 는 provision 의 시험 발급자를 쓴다.
 name: n2sf-lab
 
 x-app: &app
@@ -25,18 +28,46 @@ services:
     command: ["python", "-m", "uvicorn", "lab.services.core_app:app", "--host", "0.0.0.0", "--port", "8080", "--log-level", "warning"]
     environment:
       N2SF_DLP_URL: "http://dlp:8085"
-      N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-}"
+      N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-http://pathmon:8086}"
+      N2SF_POLICY_LIVE_DIR: /policy
+      # Keycloak 으로 바꿀 때(--profile iam): N2SF_OIDC_ISSUER=http://keycloak:8080/realms/n2sf 등. 비우면 시험 발급자
+      N2SF_OIDC_ISSUER: "${N2SF_OIDC_ISSUER:-}"
+      N2SF_OIDC_AUDIENCE: "${N2SF_OIDC_AUDIENCE:-}"
+      N2SF_OIDC_JWKS_URL: "${N2SF_OIDC_JWKS_URL:-}"
+      N2SF_OIDC_ALGORITHMS: "${N2SF_OIDC_ALGORITHMS:-}"
+      N2SF_OIDC_ALLOWED_ROLES: "${N2SF_OIDC_ALLOWED_ROLES:-}"
     volumes:
       - "./state/core:/state:ro"
+      - "./state/policy_live:/policy:ro"
       - "${S_STORE:-./secure/s_plain}:/data/audit"
     networks: [zone_a, zone_b]
 
   gateway_egress:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.egress_app:app", "--host", "0.0.0.0", "--port", "8081", "--log-level", "warning"]
-    environment: {N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-}"}
-    volumes: ["./state/egress:/state:ro"]
+    environment: {N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-http://pathmon:8086}", N2SF_POLICY_LIVE_DIR: /policy, N2SF_GUARD_CHECKS: "${N2SF_GUARD_CHECKS:-path}"}
+    volumes: ["./state/egress:/state:ro", "./state/policy_live:/policy:ro"]
     networks: [zone_b, relay_net]
+
+  pathmon:
+    <<: *app
+    command: ["python", "-m", "uvicorn", "lab.services.pathmon_app:app", "--host", "0.0.0.0", "--port", "8086", "--log-level", "warning"]
+    environment: {N2SF_POLICY_LIVE_DIR: /policy}
+    volumes: ["./state/pathmon:/state:ro", "./state/policy_live:/policy"]
+    networks: [zone_b]  # 경계 VM 내부망 전용. 읽기 API 는 control 이 관리망으로 중계한다
+
+  control:
+    <<: *app
+    command: ["python", "-m", "uvicorn", "lab.services.control_app:app", "--host", "0.0.0.0", "--port", "8087", "--log-level", "warning"]
+    environment:
+      N2SF_POLICY_LIVE_DIR: /policy
+      N2SF_CORE_URL: "http://gateway_core:8080"
+      N2SF_PATHMON_URL: "http://pathmon:8086"
+      N2SF_POLICY_SIGNING_KEY: /admin/keys/policy_signing.json
+      N2SF_CONTROL_DATA: /data/control
+    volumes: ["./state/control:/state:ro", "./state/admin:/admin:ro", "./state/policy_live:/policy", "./state/control_data:/data/control"]
+    ports: ["127.0.0.1:8087:8087"]
+    networks: [zone_b, mgmt]
 
   dlp:
     <<: *app
@@ -54,18 +85,33 @@ services:
   relay:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.relay_app:app", "--host", "0.0.0.0", "--port", "8082", "--log-level", "warning"]
-    volumes: ["./state/relay:/state:ro"]
+    environment: {N2SF_OBS_DIR: /obs, N2SF_OBSERVER_ID: relay-lab-1}
+    volumes: ["./state/relay:/state:ro", "./state/obs:/obs"]
     networks: [relay_net, zone_c]
 
   node:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.node_app:app", "--host", "0.0.0.0", "--port", "8083", "--log-level", "warning"]
-    environment: {N2SF_NODE_ROLE: "ext"}
-    volumes: ["./state/node:/state:ro"]
+    environment: {N2SF_NODE_ROLE: "ext", N2SF_OBS_DIR: /obs, N2SF_OBSERVER_ID: node-ext}
+    volumes: ["./state/node:/state:ro", "./state/obs:/obs"]
     networks: [zone_c]
+
+  keycloak:  # ICAM 모사(FR-LAB-01, EV01). 개발 모드, 버전·다이제스트 고정. 업무망(로그인)·경계 내부망(JWKS)에만 붙는다
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    profiles: [iam]
+    command: ["start-dev", "--import-realm", "--http-port=8080", "--hostname=http://keycloak:8080", "--health-enabled=true"]
+    environment:
+      # 관리 콘솔 계정은 만들지 않는다(admin/admin 금지). 콘솔이 필요하면 .env 에서만 정한다
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KC_BOOTSTRAP_ADMIN_USERNAME:-}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KC_BOOTSTRAP_ADMIN_PASSWORD:-}"
+    volumes: ["./config/iam:/opt/keycloak/data/import:ro"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [zone_a, zone_b]
 
 networks:
   zone_a: {internal: true}
   zone_b: {internal: true}
   relay_net: {internal: true}
   zone_c: {internal: true}
+  mgmt: {}  # 관리망(호스트 127.0.0.1 로만 공개)

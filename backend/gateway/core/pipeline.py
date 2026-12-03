@@ -344,7 +344,8 @@ class GatewayPipeline:
             )
         )
         audit["cert_hash"] = issued.cert_hash
-        run.done("pass")
+        # 평문 경로는 실험 정책(transport.mode = plain_allowed)으로만 열리며, 그 사실을 판정 기록 단계 메모에 남긴다(FR-ENC-10).
+        run.done("pass", note="실험 정책 plain_allowed: 경로 ① 평문 중계 허용" if path_mode == "plain" else None)
         return Decision("PASS", codes + ["PASS"], outbound_body=outbound, certificate=issued, stages=run.fill(), ctx=ctx, **common)
 
     @staticmethod
@@ -391,6 +392,8 @@ class GatewayPipeline:
                 # 6 송신
                 t = time.perf_counter()
                 envelope = {"certificate": issued.cert if issued else None, "salt": issued.salt_hex if issued else None, "body": decision.outbound_body}
+                if decision.ctx is not None and decision.ctx.request_ref:
+                    envelope["request_ref"] = decision.ctx.request_ref  # egress 텔레메트리의 요청 상관(기관 HMAC 참조값, 바깥으로 나가지 않음)
                 result = await sender(dest, envelope, decision.path_mode or DEFAULT_PATH)
                 resp_kind, relay_id = result.resp_kind, result.relay_id
                 payload = result.payload or {}
