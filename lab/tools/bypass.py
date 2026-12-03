@@ -14,8 +14,8 @@ from lab import config
 
 def main() -> None:
     forged = {
-        "certificate": {"cert_version": "1", "aggregate_grade": "O", "destination": {"node_key_id": config.EXT_NODE_KEY_ID}, "nonce": "00", "expires_at": 9999999999,
-                        "body_digest": "00", "sig": {"key_id": "GW-FAKE", "value": "AAAA"}},
+        "certificate": {"cert_version": "2", "aggregate_grade": "O", "dest_id": config.EXT_DEST, "grade_ceiling": "O", "nonce": "00", "expires_at": 9999999999,
+                        "body_digest": "00", "sig": {"key_id": "INST-CERT-FAKE", "value": "AAAA"}},
         "salt": "00",
         "body": {"model": config.EXT_MODEL, "messages": [{"role": "user", "content": "검사를 거치지 않은 요청"}]},
     }

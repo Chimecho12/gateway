@@ -1,4 +1,8 @@
-"""영역별 상태 폴더에서 게이트웨이 구성요소를 조립한다."""
+"""영역별 상태 폴더에서 서비스 구성요소를 조립한다.
+
+서명이나 해시가 하나라도 맞지 않으면 예외가 나고 서비스는 기동하지 않는다(실패 시 차단).
+core 는 backend.gateway 만, dlp-svc 는 backend.dlp 만 조립한다(서로의 모듈을 가져오지 않는다).
+"""
 from __future__ import annotations
 
 import base64
@@ -6,20 +10,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from backend.catalog.store import CatalogStore
-from backend.common.canonical import derive_key
-from backend.common.grade import Grade
-from backend.common.signing import KeyRing
-from backend.gateway.certificate.builder import CertificateIssuer
-from backend.gateway.evidence.baseline import Baseline, load_baseline
-from backend.gateway.evidence.engine import EvidenceEngine
-from backend.gateway.grading.resolver import GradeResolver
-from backend.gateway.inspection.engine import InspectionEngine
-from backend.gateway.inspection.rules import risky_prompt_inspector
-from backend.gateway.labels.registry import RegistryStore
-from backend.gateway.labels.sentence_index import SentenceIndex
-from backend.gateway.labels.session import ResponseLedger, SessionStore
-from backend.gateway.pipeline import GatewayPipeline
-from backend.gateway.policy.egress import Destination, EgressPolicy
+from backend.common.policy import load_bundle
+from backend.common.refs import InstitutionRefs
+from backend.common.telemetry import TelemetryEmitter
+from backend.gateway.core.auth import OidcConfig, TokenVerifier
+from backend.gateway.core.certificate import CertificateIssuer
+from backend.gateway.core.dlp_client import DlpHttpClient
+from backend.gateway.core.import_judge import ImportJudge
+from backend.gateway.core.labels.registry import RegistryStore
+from backend.gateway.core.labels.session import ResponseLedger, SessionStore
+from backend.gateway.core.pipeline import GatewayPipeline
+from backend.gateway.core.policy_store import PolicyStore
+from backend.gateway.core.records import VerdictStore
 from lab import config
 from lab.store import load_ring, load_signing_key, read_json
 
@@ -27,10 +29,10 @@ from lab.store import load_ring, load_signing_key, read_json
 @dataclass
 class CoreRuntime:
     pipeline: GatewayPipeline
-    policy: EgressPolicy
-    node_keys: KeyRing
-    baseline: Baseline
+    policy: PolicyStore
     registry: RegistryStore
+    store: VerdictStore
+    telemetry: TelemetryEmitter
 
 
 def load_catalog(state: Path) -> CatalogStore:
@@ -42,31 +44,70 @@ def load_documents(state: Path) -> dict[str, str]:
     return {p.stem: p.read_text(encoding="utf-8") for p in sorted((state / "documents").glob("*.txt"))}
 
 
-def build_core(state: Path) -> CoreRuntime:
-    """서명이 하나라도 맞지 않으면 예외가 나고 서비스는 기동하지 않는다(실패 시 차단)."""
-    inst_key = base64.b64decode(read_json(state / "keys" / "inst_key.json")["key"])
+def _csv(value: str) -> tuple[str, ...]:
+    return tuple(v.strip() for v in value.split(",") if v.strip())
+
+
+def oidc_config(state: Path) -> OidcConfig:
+    """환경 변수가 있으면 그것(실제 Keycloak), 없으면 provision 이 쓴 시험 발급자 값."""
+    local = read_json(state / "oidc" / "config.json")
+    jwks_url = config.OIDC_JWKS_URL or None
+    return OidcConfig(
+        issuer=config.OIDC_ISSUER or local["issuer"],
+        audience=config.OIDC_AUDIENCE or local["audience"],
+        algorithms=_csv(config.OIDC_ALGORITHMS) or tuple(local["algorithms"]),
+        allowed_roles=_csv(config.OIDC_ALLOWED_ROLES) or tuple(local["allowed_roles"]),
+        jwks_url=jwks_url,
+        jwks=None if jwks_url else read_json(state / "oidc" / "jwks.json"),
+    )
+
+
+def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
+    refs = InstitutionRefs(base64.b64decode(read_json(state / "keys" / "hmac_key.json")["key"]))
     catalog = load_catalog(state)
     registry = RegistryStore.build(read_json(state / "registry.json"), load_documents(state), load_ring(state / "rings" / "classifier.json"))
-    index = SentenceIndex.build(registry, key=derive_key(inst_key, "sentence-index"))
-    baseline = load_baseline(read_json(state / "baseline.json"), load_ring(state / "rings" / "baseline_admin.json"))
-    sessions = SessionStore(derive_key(inst_key, "session"))
-    ledger = ResponseLedger()
-    policy = EgressPolicy(
-        [
-            Destination(config.EXT_MODEL, Grade.O, frozenset({config.EXT_MODEL}), config.EXT_NODE_KEY_ID, True, "외부 상용 AI(공개 등급만, OHTTP 경유)"),
-            Destination(config.INT_MODEL, Grade.S, frozenset({config.INT_MODEL}), config.INT_NODE_KEY_ID, False, "기관 내부 AI(민감 등급까지, 가정)"),
-        ],
-        version="POL-LAB-1",
-    )
+    policy_ring = load_ring(state / "rings" / "policy.json")
+    bundle = load_bundle(read_json(state / "policy" / "policy_bundle.json"), policy_ring)
+    policy = PolicyStore(bundle, policy_ring, state / "policy" / "policy_status.json")
+    store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR)
+    telemetry = TelemetryEmitter(config.PATHMON_URL, "core")
     pipeline = GatewayPipeline(
         catalog=catalog,
         registry=registry,
-        resolver=GradeResolver(catalog, registry, index, sessions, ledger, load_ring(state / "rings" / "users.json")),
-        evidence=EvidenceEngine(baseline, key=derive_key(inst_key, "evidence")),
-        sessions=sessions,
-        ledger=ledger,
+        sessions=SessionStore(refs.key("session")),
+        ledger=ResponseLedger(),
+        user_keys=load_ring(state / "rings" / "users.json"),
         policy=policy,
-        inspection=InspectionEngine([risky_prompt_inspector()], key=derive_key(inst_key, "inspection")),
-        issuer=CertificateIssuer(load_signing_key(state / "keys" / "gateway_signing.json"), derive_key(inst_key, "body-salt"), ttl_seconds=120),
+        dlp=DlpHttpClient(config.DLP_URL, config.DLP_TIMEOUT_MS),
+        issuer=CertificateIssuer(load_signing_key(state / "keys" / "inst_cert_signing.json"), refs, ttl_seconds=120),
+        refs=refs,
+        verifier=TokenVerifier(oidc_config(state)),
+        importer=ImportJudge(load_ring(state / "rings" / "nodes.json")),
+        telemetry=telemetry,
+        store=store,
     )
-    return CoreRuntime(pipeline, policy, load_ring(state / "rings" / "nodes.json"), baseline, registry)
+    return CoreRuntime(pipeline, policy, registry, store, telemetry)
+
+
+def build_dlp(state: Path, scope_path: str = ""):
+    """dlp-svc 판정기 조립. backend.dlp 는 이 함수와 dlp_app 에서만 가져온다."""
+    from backend.dlp.engines.baseline.baseline import load_baseline
+    from backend.dlp.engines.baseline.engine import EvidenceEngine
+    from backend.dlp.engines.baseline.fingerprint import SentenceIndex
+    from backend.dlp.engines.presidio import adapter as presidio
+    from backend.dlp.engines.risk.engine import InspectionEngine
+    from backend.dlp.engines.risk.rules import risky_prompt_inspector
+    from backend.dlp.judge import DlpJudge
+    from backend.dlp.scope import DEFAULT_PATH, load_scope
+
+    keys = {label: base64.b64decode(v) for label, v in read_json(state / "keys" / "dlp_hmac.json").items()}
+    baseline = load_baseline(read_json(state / "baseline.json"), load_ring(state / "rings" / "baseline_admin.json"))
+    return DlpJudge(
+        baseline=baseline,
+        fingerprint=SentenceIndex.from_record(read_json(state / "fingerprint.json"), keys["sentence-index"]),
+        evidence=EvidenceEngine(baseline, key=keys["evidence"]),
+        risk=InspectionEngine([risky_prompt_inspector()], key=keys["inspection"]),
+        scope=load_scope(Path(scope_path) if scope_path else DEFAULT_PATH),
+        findings_key=keys["dlp-findings"],
+        presidio=presidio.PresidioEngine(keys["dlp-findings"]) if presidio.available() else None,
+    )

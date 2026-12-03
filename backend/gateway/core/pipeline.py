@@ -1,0 +1,525 @@
+"""게이트웨이 core 요청 처리(PipelineOrchestrator, FR-GW-05).
+
+단계는 고정 순서이며 건너뛸 수 없다.
+  1 auth         인증: OIDC 토큰 검증(B-AUT)
+  2 posture      단말 상태: 12/7 전에는 '미확인' 기록만
+  3 format       형식: 엄격 파싱·스키마(B-SCH), 라벨 읽기, 권위 본문 재조립, 완전 피복(D-COV), 목적지 승인(B-APV)
+  4 dlp          내용 판정: dlp-svc 판정을 사전의 고정 표로 코드로 옮김(B-GRD, B-HLD, B-RSK, B-UNR 등)
+  5 certificate  확인서: 내부 확인서 발급(경로 ② 실험 정책이면 끔, 실험 정책 없이 ② 면 B-PTH)
+  6 send         송신: egress 또는 내부 노드로 봉투 전달(B-TRN + T-*/N-*)
+  7 import       반입 판정: 처리 증거 6단계 대조(D-EVI, D-FNO, D-DRF, D-SWP, D-RPL)
+  8 deliver      전달: 응답 원장·세션 하한 갱신 후 업무망으로
+  9 record       기록: 판정 기록 저장, 단계별 텔레메트리 발행
+어느 단계든 예외·시간 초과·dlp-svc 무응답이면 B-ERR 로 막는다(_error 가 예외 시 유일한 종료).
+게이트웨이는 등급을 계산하거나 올리지 않는다. 등급은 dlp-svc 응답을 그대로 쓴다(FR-CHK-02).
+기록·텔레메트리에는 원문·탐지 값·식별자 원값을 넣지 않는다.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from typing import Awaitable, Callable
+
+from backend.catalog.store import CatalogStore
+from backend.common.binding import bytes_bucket, grade_of
+from backend.common.canonical import canonical_json, hash_obj, hash_text
+from backend.common.codes import action_of, controls_for, map_dlp
+from backend.common.grade import Grade
+from backend.common.policy import Destination
+from backend.common.refs import InstitutionRefs
+from backend.common.signing import KeyRing
+from backend.common.telemetry import TelemetryEmitter
+
+from .auth import AuthError, TokenVerifier
+from .certificate import CertificateInput, CertificateIssuer, IssuedCertificate
+from .dlp_client import DlpClient, DlpUnavailable
+from .import_judge import ImportJudge, ImportResult, SentContext
+from .labels.reader import LabelReader, Reading
+from .labels.registry import RegistryStore
+from .labels.session import LedgerEntry, ResponseLedger, SessionStore
+from .manifest.coverage import check_coverage
+from .manifest.parser import SchemaViolation, parse_request, reason_category
+from .manifest.renderer import RenderError, render_messages
+from .policy_store import PolicyStore
+from .posture import PostureSource, UnknownPosture, posture_hash
+from .records import VerdictStore
+from .statement import build_statement, notices, statement_digest
+
+STAGES = ("auth", "posture", "format", "dlp", "certificate", "send", "import", "deliver", "record")
+PATH_MODES = ("plain", "ohttp-only", "ohttp")  # ① 평문 중계, ② OHTTP 단독(실험), ③ OHTTP + 게이트웨이(기본)
+DEFAULT_PATH = "ohttp"
+MAX_RESPONSE_CHARS = 20000
+DLP_CONTRACT = "1.1"
+
+
+@dataclass
+class RequestMeta:
+    authorization: str | None = None
+    terminal_id: str | None = None
+    transport: str | None = None
+
+
+@dataclass
+class StageResult:
+    stage: str
+    result: str  # pass | block | hold | skipped | unknown | error | not_reached
+    codes: list[str]
+    latency_ms: float
+    note: str | None = None
+
+    def record(self) -> dict:
+        return {"stage": self.stage, "result": self.result, "codes": list(self.codes), "latency_ms": round(self.latency_ms, 3), "note": self.note}
+
+
+@dataclass
+class RequestContext:
+    request_ref: str | None = None
+    user_ref: str | None = None
+    terminal_ref: str | None = None
+    role: str | None = None
+    path_mode: str | None = None  # 경로 헤더를 확인한 뒤의 요청 경로
+    request_id: str | None = None  # 처리 중에만 쓰고 기록하지 않는다
+
+
+@dataclass
+class Decision:
+    action: str  # PASS | BLOCK | HOLD
+    codes: list[str]
+    aggregate_grade: Grade | None = None
+    outbound_body: dict | None = None
+    certificate: IssuedCertificate | None = None
+    statement: dict | None = None
+    notices: list[str] = field(default_factory=list)
+    audit: dict = field(default_factory=dict)
+    stages: list[StageResult] = field(default_factory=list)
+    ctx: RequestContext = field(default_factory=RequestContext)
+    destination: Destination | None = None
+    policy_version: str | None = None
+    scope_version: str | None = None
+    defaults_used: list[str] = field(default_factory=list)
+    path_mode: str | None = None
+    experimental: bool = False
+    key_pin: dict | None = None
+
+
+@dataclass
+class SendResult:
+    status: int
+    payload: dict | None
+    transport_code: str | None = None
+    relay_id: str | None = None
+    resp_kind: str = "json"
+
+
+Sender = Callable[[Destination, dict, str], Awaitable[SendResult]]
+
+
+@dataclass
+class Outcome:
+    action: str
+    codes: list[str]
+    decision: Decision
+    content: str | None
+    record: dict
+    import_result: ImportResult | None = None
+
+
+class _Run:
+    """단계 실행 기록. 단계마다 시작·끝을 재고, 끝나지 않은 단계는 not_reached 로 채운다."""
+
+    def __init__(self) -> None:
+        self.stages: list[StageResult] = []
+        self.current: str | None = None
+        self._t = 0.0
+
+    def start(self, stage: str) -> None:
+        self.current, self._t = stage, time.perf_counter()
+
+    def done(self, result: str, codes: list[str] | None = None, note: str | None = None) -> None:
+        assert self.current is not None
+        self.stages.append(StageResult(self.current, result, list(codes or []), (time.perf_counter() - self._t) * 1000, note))
+        self.current = None
+
+    def fill(self) -> list[StageResult]:
+        seen = {s.stage for s in self.stages}
+        return self.stages + [StageResult(s, "not_reached", [], 0.0) for s in STAGES if s not in seen]
+
+
+class GatewayPipeline:
+    def __init__(
+        self,
+        *,
+        catalog: CatalogStore,
+        registry: RegistryStore,
+        sessions: SessionStore,
+        ledger: ResponseLedger,
+        user_keys: KeyRing,
+        policy: PolicyStore,
+        dlp: DlpClient,
+        issuer: CertificateIssuer,
+        refs: InstitutionRefs,
+        verifier: TokenVerifier,
+        importer: ImportJudge,
+        posture: PostureSource | None = None,
+        telemetry: TelemetryEmitter | None = None,
+        store: VerdictStore | None = None,
+        block_on_coverage_mismatch: bool = True,
+    ) -> None:
+        self.catalog = catalog
+        self.registry = registry
+        self.sessions = sessions
+        self.ledger = ledger
+        self.policy = policy
+        self.dlp = dlp
+        self.issuer = issuer
+        self.refs = refs
+        self.verifier = verifier
+        self.importer = importer
+        self.posture = posture or UnknownPosture()
+        self.telemetry = telemetry or TelemetryEmitter(None, "core")
+        self.store = store or VerdictStore(None)
+        self.reader = LabelReader(catalog, registry, sessions, ledger, user_keys)
+        self._block_on_cov = block_on_coverage_mismatch
+
+    # 1~5단계 ------------------------------------------------------------------
+
+    def evaluate(self, body: dict | bytes, meta: RequestMeta | None = None) -> Decision:
+        run = _Run()
+        ctx = RequestContext()
+        try:
+            return self._evaluate(body, meta or RequestMeta(), run, ctx)
+        except Exception as exc:  # 실패 시 차단
+            return self._error(run, ctx, exc)
+
+    def _error(self, run: _Run, ctx: RequestContext, exc: BaseException) -> Decision:
+        """예외 시 유일한 종료(BlockResponder): 진행 중이던 단계를 error 로 닫고 B-ERR 로 막는다."""
+        if run.current is not None:
+            run.done("error", ["B-ERR"], type(exc).__name__)
+        return Decision("BLOCK", ["B-ERR"], audit={"error": type(exc).__name__}, stages=run.fill(), ctx=ctx)
+
+    def _stop(self, run: _Run, ctx: RequestContext, result: str, codes: list[str], note: str | None = None, **kw) -> Decision:
+        run.done(result, codes, note)
+        kw.setdefault("path_mode", ctx.path_mode)
+        return Decision(action_of(codes), codes, stages=run.fill(), ctx=ctx, **kw)
+
+    def _evaluate(self, body: dict | bytes, meta: RequestMeta, run: _Run, ctx: RequestContext) -> Decision:
+        # 1 인증
+        run.start("auth")
+        try:
+            principal = self.verifier.verify(meta.authorization)
+        except AuthError as exc:
+            return self._stop(run, ctx, "block", ["B-AUT"], exc.reason)
+        ctx.user_ref, ctx.role = self.refs.user_ref(principal.sub), principal.role
+        run.done("pass")
+
+        # 2 단말 상태(미확인 기록)
+        run.start("posture")
+        ctx.terminal_ref = self.refs.terminal_ref(meta.terminal_id or "unknown")
+        device_posture_hash = posture_hash(self.posture.state(ctx.terminal_ref))
+        run.done("unknown", note="미확인(FR-ICN-01 은 12/7 뒤)")
+
+        # 3 형식
+        run.start("format")
+        path_mode = meta.transport or DEFAULT_PATH
+        if path_mode not in PATH_MODES:
+            return self._stop(run, ctx, "block", ["B-SCH"], "경로 헤더 값 오류", audit={"reason": "경로 헤더 값 오류"})
+        ctx.path_mode = path_mode
+        try:
+            req = parse_request(body)
+        except SchemaViolation as exc:
+            return self._stop(run, ctx, "block", ["B-SCH"], reason_category(exc.reason), audit={"reason": reason_category(exc.reason)})
+        manifest = req.manifest
+        ctx.request_id = manifest["request_id"]
+        ctx.request_ref = self.refs.request_ref(ctx.request_id)
+        reading = self.reader.read(manifest)
+        audit: dict = {"manifest_hash": req.manifest_hash, "session_floor": str(reading.session_floor), "unresolved": reading.unresolved}
+        if reading.schema_errors:
+            audit["reason"] = reading.schema_errors[0]
+            return self._stop(run, ctx, "block", ["B-SCH"], reading.schema_errors[0], audit=audit)
+        outbound: dict | None = None
+        if not reading.unresolved:  # 라벨을 못 읽은 구성요소가 있으면 재조립하지 않고 dlp-svc 판단(UNLABELED)을 받는다
+            try:
+                rendered = render_messages(reading.template, reading.parts(), manifest.get("render_options", {}).get("mark_portions", True))
+            except RenderError:
+                audit["reason"] = "렌더링 오류"
+                return self._stop(run, ctx, "block", ["B-SCH"], "렌더링 오류", audit=audit)
+            coverage = check_coverage(req.client_messages, rendered)
+            audit["coverage"] = {"covered": coverage.covered, "first_diff_index": coverage.first_diff_index}
+            if not coverage.covered and self._block_on_cov:
+                return self._stop(run, ctx, "block", ["D-COV"], audit=audit)
+            outbound = {"model": req.model, "messages": rendered, **req.params}
+        dest, policy, refuse = self.policy.resolve(req.model)
+        audit["destination"] = dest.dest_id if dest else None
+        if refuse:
+            return self._stop(run, ctx, "block", [refuse], "승인 목록 밖 또는 정지된 목적지", audit=audit, destination=dest, policy_version=policy.policy_version)
+        assert dest is not None
+        run.done("pass")
+
+        # 4 내용 판정(dlp-svc)
+        run.start("dlp")
+        dlp_request = {
+            "contract_version": DLP_CONTRACT,
+            "request_ref": ctx.request_ref,
+            "scope_version": policy.scope_version,
+            "destination": {"dest_id": dest.dest_id, "grade_ceiling": str(dest.grade_ceiling)},
+            "session_floor": str(reading.session_floor),
+            "claimed_grade": manifest["claimed_grade"],
+            "components": [c.to_dlp() for c in reading.components],
+        }
+        before = hash_obj(outbound) if outbound is not None else None  # 본문 해시 대조(FR-CHK-04)
+        common: dict = {"destination": dest, "policy_version": policy.policy_version, "scope_version": policy.scope_version, "path_mode": path_mode}
+        try:
+            dlp = self.dlp.judge(dlp_request)
+        except DlpUnavailable as exc:
+            audit["dlp"] = {"error": exc.reason}
+            return self._stop(run, ctx, "error", ["B-ERR"], f"dlp-svc {exc.reason}", audit=audit, **common)
+        after = hash_obj(outbound) if outbound is not None else None
+        try:
+            dlp_codes = map_dlp(dlp["verdict"], dlp["reasons"], [c["flags"] for c in dlp["components"]])
+        except ValueError:
+            return self._stop(run, ctx, "error", ["B-ERR"], "dlp 응답이 사전과 맞지 않음", audit=audit, **common)
+        if before != after or (dlp["verdict"] == "PASS" and outbound is None):
+            return self._stop(run, ctx, "error", ["B-ERR"], "본문 해시 불일치 또는 미확보 구성요소 통과", audit=audit, **common)
+        statement = build_statement(reading, dlp)
+        self._audit_dlp(audit, dlp, statement)
+        aggregate = Grade.parse(dlp["aggregate_grade"])
+        if aggregate < reading.session_floor:  # dlp-svc 요청 등급은 세션 하한을 포함해야 한다(R1). 어긋나면 계산하지 않고 막는다
+            return self._stop(run, ctx, "error", ["B-ERR"], "dlp 요청 등급이 세션 하한보다 낮음", audit=audit, **common)
+        common.update(aggregate_grade=aggregate, statement=statement, defaults_used=list(dlp["defaults_used"]), audit=audit)
+        if dlp["verdict"] != "PASS":
+            shown = [] if "UNLABELED" in dlp["reasons"] else notices(statement, only_above=dest.grade_ceiling)
+            return self._stop(run, ctx, dlp["verdict"].lower(), dlp_codes, ",".join(dlp["reasons"]), notices=shown, **common)
+        run.done("pass", dlp_codes)
+        codes = list(dlp_codes)
+
+        # 5 확인서
+        run.start("certificate")
+        assert outbound is not None and reading.template is not None
+        common["key_pin"] = policy.key_pin(dest.dest_id) if dest.via_ohttp else None
+        if not dest.via_ohttp:
+            common["path_mode"] = "internal"
+        elif path_mode == "plain" and policy.transport.get("mode") == "ohttp_required":
+            return self._stop(run, ctx, "block", codes + ["B-PTH"], "정책이 OHTTP 를 요구하는데 경로 ①", **common)
+        elif path_mode == "ohttp-only":
+            if not policy.ohttp_only_allowed:
+                return self._stop(run, ctx, "block", codes + ["B-PTH"], "실험 정책 없이 경로 ②", **common)
+            run.done("skipped", note="실험 정책: 경로 ② OHTTP 단독(확인서·처리 증거 끔)")
+            return Decision("PASS", codes + ["PASS"], outbound_body=outbound, stages=run.fill(), ctx=ctx, experimental=True, **common)
+        floor_after = aggregate  # 세션 하한은 dlp-svc 요청 등급을 그대로 쓴다(게이트웨이는 등급을 계산하지 않는다)
+        session_id = manifest["session"]["session_id"]
+        issued = self.issuer.issue(
+            CertificateInput(
+                request_id=ctx.request_id,
+                request_ref=ctx.request_ref,
+                user_ref=ctx.user_ref,
+                terminal_ref=ctx.terminal_ref,
+                destination=dest,
+                aggregate_grade=aggregate,
+                labels=[
+                    {"cid": c["cid"], "kind": c["kind"], "grade": c["grade"], "claimed": c["claimed"], "basis_kind": c["basis_kind"], "basis_hash": c["basis_hash"]}
+                    for c in statement["components"]
+                ],
+                dlp={
+                    "engine_id": dlp["engines"]["engine_id"],
+                    "contract_version": dlp["contract_version"],
+                    "verdict": "PASS",
+                    "findings_digest": dlp["findings_digest"],
+                    "statement_digest": statement_digest(statement),
+                },
+                device_posture_hash=device_posture_hash,
+                scope_version=policy.scope_version,
+                policy_version=policy.policy_version,
+                session={
+                    "session_key": self.sessions.session_key(session_id),
+                    "prev_cert_hash": self.sessions.last_cert(session_id),
+                    "floor_before": str(reading.session_floor),
+                    "floor_after": str(floor_after),
+                },
+                template={"template_id": reading.template.template_id, "version": reading.template.version, "entry_hash": reading.template.entry_hash},
+                manifest_hash=req.manifest_hash,
+                outbound_body=outbound,
+                registry_snapshot=self.registry.snapshot_hash,
+                catalog_hash=self.catalog.catalog_hash,
+            )
+        )
+        audit["cert_hash"] = issued.cert_hash
+        run.done("pass")
+        return Decision("PASS", codes + ["PASS"], outbound_body=outbound, certificate=issued, stages=run.fill(), ctx=ctx, **common)
+
+    @staticmethod
+    def _audit_dlp(audit: dict, dlp: dict, statement: dict) -> None:
+        audit["aggregate_grade"] = dlp["aggregate_grade"]
+        audit["components"] = [
+            {"cid": c["cid"], "kind": c["kind"], "grade": c["grade"], "basis_kind": c["basis_kind"], "basis_hash": c["basis_hash"]} for c in statement["components"]
+        ]
+        audit["label_mismatches"] = [c["cid"] for c in dlp["components"] if "LABEL_BELOW" in c["flags"]]
+        audit["upgrades"] = dlp["upgrades"]
+        audit["evidence"] = {
+            "engine_id": dlp["engines"]["engine_id"],
+            "decisive_rules": sorted({f["rule_id"] for f in dlp["findings"] if f["strength"] == "decisive"}),
+            "advisory_rules": sorted({f["rule_id"] for f in dlp["findings"] if f["strength"] == "advisory"}),
+            "risk_rules": sorted({f["rule_id"] for f in dlp["findings"] if f["strength"] == "block"}),
+            "statement_digest": statement_digest(statement),
+        }
+        audit["dlp"] = {
+            "verdict": dlp["verdict"],
+            "reasons": dlp["reasons"],
+            "findings_digest": dlp["findings_digest"],
+            "engines": dlp["engines"],
+            "latency_ms": dlp["latency_ms"],
+            "contract_version": dlp["contract_version"],
+        }
+
+    # 6~9단계 ------------------------------------------------------------------
+
+    async def handle(self, body: dict | bytes, meta: RequestMeta, sender: Sender) -> Outcome:
+        decision = await asyncio.to_thread(self.evaluate, body, meta)
+        passed = list(decision.codes)
+        codes = list(passed)
+        content: str | None = None
+        stages = [s for s in decision.stages if s.result != "not_reached"]
+        import_result: ImportResult | None = None
+        evidence_hash: str | None = None
+        resp_kind, relay_id = "none", None
+        stage = "send"
+        try:
+            if decision.action == "PASS":
+                dest = decision.destination
+                assert dest is not None and decision.outbound_body is not None
+                issued = decision.certificate
+                # 6 송신
+                t = time.perf_counter()
+                envelope = {"certificate": issued.cert if issued else None, "salt": issued.salt_hex if issued else None, "body": decision.outbound_body}
+                result = await sender(dest, envelope, decision.path_mode or DEFAULT_PATH)
+                resp_kind, relay_id = result.resp_kind, result.relay_id
+                payload = result.payload or {}
+                if result.transport_code:  # 송신 검사 코드(B-PTH 등)는 그대로, 전송 구간 코드는 B-TRN 과 함께
+                    codes = [result.transport_code] if result.transport_code.startswith("B-") else ["B-TRN", result.transport_code]
+                elif result.status != 200:
+                    error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+                    codes = ["B-TRN", str(error.get("code", "T-NET"))]
+                ok = codes == passed
+                stages.append(StageResult("send", "pass" if ok else "block", [] if ok else codes, (time.perf_counter() - t) * 1000))
+                # 7 반입 판정
+                if ok:
+                    stage = "import"
+                    if decision.experimental or issued is None:
+                        stages.append(StageResult("import", "skipped", [], 0.0, "실험 정책: 처리 증거 대조 끔"))
+                    else:
+                        import_result = self.importer.judge(SentContext.from_certificate(issued.cert), dest, payload)
+                        evidence_hash = import_result.evidence_hash
+                        decision.audit["import"] = import_result.record()
+                        if not import_result.ok:
+                            codes = [import_result.code]
+                        stages.append(StageResult("import", "pass" if import_result.ok else "block", [] if import_result.ok else codes, import_result.latency_ms, None if import_result.ok else import_result.detail))
+                # 8 전달
+                if codes == passed:
+                    stage = "deliver"
+                    t = time.perf_counter()
+                    try:
+                        text = payload["choices"][0]["message"]["content"]
+                    except (KeyError, IndexError, TypeError):
+                        text = None
+                    note = None
+                    if issued is None:
+                        if not isinstance(text, str) or len(text) > MAX_RESPONSE_CHARS:
+                            codes = ["R-LIM"]
+                        note = "실험 경로: 응답 원장 미기록"
+                    else:
+                        commit_codes, _ = self.commit_response(decision, text)
+                        if commit_codes != ["PASS"]:
+                            codes = commit_codes
+                    delivered = codes == passed
+                    content = text if delivered else None
+                    stages.append(StageResult("deliver", "pass" if delivered else "block", [] if delivered else codes, (time.perf_counter() - t) * 1000, note))
+        except Exception as exc:  # 송신·반입·전달 중 예외도 실패 시 차단
+            codes, content = ["B-ERR"], None
+            stages.append(StageResult(stage, "error", ["B-ERR"], 0.0, type(exc).__name__))
+        action = action_of(codes)
+        record = self._record(decision, action, codes, stages, evidence_hash, resp_kind, relay_id)
+        return Outcome(action, codes, decision, content if action == "PASS" else None, record, import_result)
+
+    def _record(self, decision: Decision, action: str, codes: list[str], stages: list[StageResult], evidence_hash: str | None, resp_kind: str, relay_id: str | None) -> dict:
+        t = time.perf_counter()
+        seen = {s.stage for s in stages}
+        filled = stages + [StageResult(s, "not_reached", [], 0.0) for s in STAGES if s not in seen and s != "record"]
+        record = self.build_record(decision, action, codes, filled, evidence_hash)
+        record["stages"].append(StageResult("record", "pass", [], (time.perf_counter() - t) * 1000).record())
+        self.store.append(record)
+        if decision.certificate is not None:
+            self.store.store_certificate(decision.certificate.cert)
+        self._emit(decision, record, resp_kind, relay_id)
+        return record
+
+    def build_record(self, decision: Decision, action: str, codes: list[str], stages: list[StageResult], evidence_hash: str | None = None) -> dict:
+        ctx = decision.ctx
+        detail_keys = ("manifest_hash", "session_floor", "components", "label_mismatches", "upgrades", "unresolved", "coverage", "evidence", "dlp", "import", "error", "reason")
+        return {
+            "record_version": "1",
+            "ts": round(time.time(), 3),
+            "request_ref": ctx.request_ref,
+            "user_ref": ctx.user_ref,
+            "terminal_ref": ctx.terminal_ref,
+            "role": ctx.role,
+            "path_mode": decision.path_mode,
+            "experimental": decision.experimental,
+            "posture": "unknown",
+            "stages": [s.record() for s in stages if s.stage != "record"],
+            "action": action,
+            "codes": list(codes),
+            "controls": controls_for(codes),
+            "aggregate_grade": str(decision.aggregate_grade) if decision.aggregate_grade else None,
+            "dest_id": decision.destination.dest_id if decision.destination else None,
+            "policy_version": decision.policy_version,
+            "scope_version": decision.scope_version,
+            "defaults_used": list(decision.defaults_used),
+            "cert_hash": decision.certificate.cert_hash if decision.certificate else None,
+            "evidence_hash": evidence_hash,
+            "detail": {k: decision.audit[k] for k in detail_keys if k in decision.audit},
+        }
+
+    def _emit(self, decision: Decision, record: dict, resp_kind: str, relay_id: str | None) -> None:
+        pin = decision.key_pin or {}
+        size = bytes_bucket(len(canonical_json(decision.outbound_body))) if decision.outbound_body else None
+        for s in record["stages"]:
+            if s["result"] == "not_reached":
+                continue
+            self.telemetry.emit(
+                s["stage"],
+                s["result"],
+                request_ref=record["request_ref"],
+                terminal_ref=record["terminal_ref"],
+                transport=record["path_mode"],
+                relay_id=relay_id if s["stage"] == "send" else None,
+                dest_id=record["dest_id"],
+                key_id=pin.get("key_id"),
+                key_config_sha256=pin.get("config_sha256"),
+                req_bytes_bucket=size,
+                resp_kind=resp_kind if s["stage"] in ("send", "import", "deliver") else None,
+                latency_ms=s["latency_ms"],
+                codes=s["codes"],
+                policy_version=record["policy_version"],
+            )
+
+    # 반입 원장 -----------------------------------------------------------------
+
+    def commit_response(self, decision: Decision, response_text: object) -> tuple[list[str], LedgerEntry | None]:
+        """응답 등급은 요청 등급을 상속하고(하향 금지, N2SF-ORG1-1), 원장과 세션 하한을 갱신한다(N2SF-ORG1-2)."""
+        if decision.action != "PASS" or decision.certificate is None or decision.outbound_body is None:
+            return ["B-ERR"], None
+        if not isinstance(response_text, str) or len(response_text) > MAX_RESPONSE_CHARS:
+            return ["R-LIM"], None
+        cert = decision.certificate.cert
+        grade = grade_of(cert)
+        entry = LedgerEntry(
+            turn_ref=decision.certificate.cert_hash,
+            session_key=cert["session"]["session_key"],
+            rendered_user=decision.outbound_body["messages"][-1]["content"],
+            response_text=response_text,
+            response_sha256=hash_text(response_text),
+            grade=grade,
+        )
+        self.ledger.add(entry)
+        self.sessions.advance_by_key(cert["session"]["session_key"], grade, decision.certificate.cert_hash)
+        return ["PASS"], entry

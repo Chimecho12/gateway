@@ -1,7 +1,9 @@
 """node: AI 추론 노드.
 
 역할 ext = 기관 밖 공개 등급 AI(OHTTP 캡슐을 열어 처리), 역할 int = 기관 내부 민감 등급 AI(가정).
-어느 쪽이든 추론 전에 확인서를 검증하고(사전 확인), 처리 뒤에는 증거에 서명한다.
+어느 쪽이든 추론 전에 확인서를 검증하고(사전 확인), 처리 뒤에는 처리 증거 v1 에 서명해 응답 본문에 넣는다.
+기동 때 서빙 모델 파일(가중치 역할)의 SHA-256 을 계산해 증거의 model_hash 로 쓴다(FR-NOD-04).
+경로 ②(OHTTP 단독) 실험은 N2SF_NODE_ACCEPT_UNCERTIFIED=1 일 때만 확인서 없는 요청을 처리한다(증거 없음).
 """
 from __future__ import annotations
 
@@ -12,8 +14,9 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from backend.common.grade import Grade
-from backend.node.evidence import build_evidence
+from backend.node.evidence import attach, build_evidence
 from backend.node.precheck import NodePrecheck
+from backend.node.weights import weights_sha256
 from backend.ohttp import bhttp
 from backend.ohttp.capsule import MEDIA_RESPONSE, OhttpError, open_request
 from lab import config
@@ -31,7 +34,10 @@ def parts() -> dict:
         role_ext = config.NODE_ROLE == "ext"
         key = load_signing_key(config.STATE_DIR / "evidence_signing.json")
         _parts["key"] = key
-        _parts["precheck"] = NodePrecheck(key.key_id, Grade.O if role_ext else Grade.S, load_ring(config.STATE_DIR / "gateway_ring.json"))
+        _parts["dest_id"] = config.EXT_DEST if role_ext else config.INT_DEST
+        _parts["precheck"] = NodePrecheck(_parts["dest_id"], Grade.O if role_ext else Grade.S, load_ring(config.STATE_DIR / "inst_cert_ring.json"))
+        _parts["model_id"] = model.model_id()
+        _parts["model_hash"] = weights_sha256(model.WEIGHTS_PATH)
         if role_ext:
             rec = read_json(config.STATE_DIR / "ohttp_private.json")
             _parts["ohttp"] = (rec["key_id"], base64.b64decode(rec["private"]))
@@ -41,6 +47,9 @@ def parts() -> dict:
 def handle(cert: object, salt: object, body: object) -> tuple[int, dict]:
     """사전 확인 → 추론 → 증거 서명."""
     p = parts()
+    if cert is None and config.NODE_ACCEPT_UNCERTIFIED and isinstance(body, dict):
+        text = model.generate(body["messages"])
+        return 200, {"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}], "model": p["model_id"]}
     try:
         result = p["precheck"].check(cert, salt, body)
     except Exception:
@@ -48,10 +57,11 @@ def handle(cert: object, salt: object, body: object) -> tuple[int, dict]:
     if not result.ok:
         return 403, {"error": {"code": result.code}}
     text = model.generate(body["messages"])
-    evidence = build_evidence(p["key"], cert, text, model.MODEL_ID)
-    payload = {"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}], "n2sf_evidence": evidence}
+    response = {"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}], "model": p["model_id"]}
+    evidence = build_evidence(p["key"], cert=cert, salt_hex=salt, body=body, response=response, model_id=p["model_id"], model_hash=p["model_hash"])
+    payload = attach(response, evidence)
     if state["mode"] == "no_evidence":
-        del payload["n2sf_evidence"]
+        payload = response
     elif state["mode"] == "swap_response":
         payload["choices"][0]["message"]["content"] = text + " (노드가 서명 뒤에 바꾼 내용)"
     return 200, payload
@@ -60,7 +70,7 @@ def handle(cert: object, salt: object, body: object) -> tuple[int, dict]:
 @app.get("/healthz")
 async def healthz():
     p = parts()
-    return {"ok": True, "role": config.NODE_ROLE, "node_key_id": p["key"].key_id}
+    return {"ok": True, "role": config.NODE_ROLE, "dest_id": p["dest_id"], "node_kid": p["key"].key_id, "model_id": p["model_id"], "model_hash": p["model_hash"]}
 
 
 @app.get("/admin/state")
@@ -95,7 +105,8 @@ async def gateway(request: Request):
     try:
         inner, ctx = open_request(key_id, sk, await request.body())
         req = bhttp.decode_request(inner)
-        cert = json.loads(base64.b64decode(req.header("n2sf-certificate") or ""))
+        cert_header = req.header("n2sf-certificate")
+        cert = json.loads(base64.b64decode(cert_header)) if cert_header else None
         body = json.loads(req.content.decode("utf-8"))
         salt = req.header("n2sf-salt")
     except (OhttpError, bhttp.BhttpError, ValueError):

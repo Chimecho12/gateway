@@ -1,0 +1,81 @@
+"""지연 측정(NFR-PER-03 내용 판정 p95 100ms 이하(8KB 이하), NFR-PER-04 반입 판정 p95 30ms 이하).
+
+실행: python -m testkit.bench.latency [--n 200]
+같은 프로세스에서 dlp-svc 판정기와 반입 판정기를 직접 불러 잰다(HTTP 왕복 제외).
+"""
+from __future__ import annotations
+
+import argparse
+import statistics
+import time
+
+from backend.gateway.core.import_judge import SentContext
+from backend.node.evidence import attach, build_evidence
+from testkit.clients.manifest_client import ManifestClient
+from testkit.fixtures import DOCUMENTS, MOCK_MODEL_HASH, MOCK_MODEL_ID, build_world
+
+
+def summary(samples: list[float]) -> str:
+    q = statistics.quantiles(samples, n=100)
+    return f"n={len(samples)} p50={statistics.median(samples):.2f}ms p95={q[94]:.2f}ms max={max(samples):.2f}ms"
+
+
+def dlp_request(world, text: str) -> dict:
+    return {
+        "contract_version": "1.1",
+        "request_ref": "ab" * 32,
+        "scope_version": world.dlp.scope.version,
+        "destination": {"dest_id": "ext-ai", "grade_ceiling": "O"},
+        "session_floor": "O",
+        "claimed_grade": "O",
+        "components": [
+            {"cid": "c1", "kind": "document", "target": "attachment_rag", "available": True, "texts": [DOCUMENTS["D-1001"]["content"]], "doc_id": "D-1001",
+             "claimed_grade": "O", "label": {"source": "registry", "grade": "O", "sig_ok": True}, "notes": []},
+            {"cid": "c2", "kind": "free_text", "target": "free_text", "available": True, "texts": [text], "doc_id": None,
+             "claimed_grade": "O", "label": {"source": "author", "grade": "O", "sig_ok": True}, "notes": []},
+        ],
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n", type=int, default=200)
+    n = ap.parse_args().n
+    world = build_world()
+    base = DOCUMENTS["D-1002"]["content"] + " "
+    print("NFR-PER-03 내용 판정(dlp-svc 판정기, 요청 크기별)")
+    for size in (1024, 4096, 8192):
+        text = base * (size // len(base.encode("utf-8")) + 1)
+        while len((DOCUMENTS["D-1001"]["content"] + text).encode("utf-8")) > size:
+            text = text[:-10]
+        req = dlp_request(world, text)
+        world.dlp.judge(req)
+        samples = []
+        for _ in range(n):
+            t = time.perf_counter()
+            world.dlp.judge(req)
+            samples.append((time.perf_counter() - t) * 1000)
+        print(f"  {size // 1024}KB 이하: {summary(samples)}")
+
+    client = ManifestClient(world.catalog, world.documents, world.user_keys["user-001"])
+    dest = world.policy.current().destinations["ext-ai"]
+    samples, gateway = [], []
+    for i in range(n):
+        body = client.request("TPL-FREE-01", f"sess-bench-{i:05d}").free_text("교육 일정 안내문을 써 주세요.").build()
+        t = time.perf_counter()
+        d = world.pipeline.evaluate(body)
+        gateway.append((time.perf_counter() - t) * 1000)
+        resp = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "모의 응답"}}], "model": MOCK_MODEL_ID}
+        ev = build_evidence(world.node_keys["NODE-EXT-01"], cert=d.certificate.cert, salt_hex=d.certificate.salt_hex, body=d.outbound_body, response=resp,
+                            model_id=MOCK_MODEL_ID, model_hash=MOCK_MODEL_HASH, clock=lambda: world.clock[0])
+        r = world.pipeline.core.importer.judge(SentContext.from_certificate(d.certificate.cert), dest, attach(resp, ev))
+        assert r.ok
+        samples.append(r.latency_ms)
+    print("NFR-PER-04 반입 판정(6단계 대조)")
+    print(f"  {summary(samples)}")
+    print("참고: core 1~5단계(토큰 검증·형식·라벨·dlp 판정·확인서 발급, 같은 프로세스)")
+    print(f"  {summary(gateway)}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,39 @@
+{
+  "bundle_version": "1",
+  "policy_version": "p-2026-12-04-lab-1",
+  "scope_version": "s-2026-12-04-test",
+  "description": "실습 정책 묶음 원본. provision 이 key_pins 의 config_sha256 을 채우고 정책 서명 키로 서명해 state/core/policy/policy_bundle.json 에 둔다. 경로 ①(평문)은 C02 를 위해 허용하고(plain_allowed), PC01 시험 때만 ohttp_required 로 바꾼다.",
+  "transport": {
+    "mode": "plain_allowed",
+    "relays": [{"relay_id": "relay-lab-1", "operator": "중계 사업자(시험)", "role": "ohttp_relay"}],
+    "key_pins": [{"dest_id": "ext-ai", "key_id": 1, "config_sha256": "provision"}],
+    "padding": {"enabled": false, "bucket_bytes": 0},
+    "unencapsulated_response": "discard"
+  },
+  "destinations": [
+    {
+      "dest_id": "ext-ai",
+      "operator": "외부 AI 사업자(시험)",
+      "description": "기관 밖 공개 등급 AI(OHTTP 경유)",
+      "grade_ceiling": "O",
+      "status": "active",
+      "route": "ohttp",
+      "request_models": ["ext-ai"],
+      "approved_node_kids": ["NODE-EXT-01"],
+      "approved_models": [{"model_id": "mock-llm-1", "file_sha256": "ced21e8a516da59a142c1a883c79242dee6b1c635d8d18750324e17fa63fcf6a", "deepprove_commitment": null}]
+    },
+    {
+      "dest_id": "int-ai",
+      "operator": "기관 내부 AI(가정)",
+      "description": "기관 내부 민감 등급 AI(내부망 직접)",
+      "grade_ceiling": "S",
+      "status": "active",
+      "route": "internal",
+      "request_models": ["int-ai"],
+      "approved_node_kids": ["NODE-INT-01"],
+      "approved_models": [{"model_id": "mock-llm-1", "file_sha256": "ced21e8a516da59a142c1a883c79242dee6b1c635d8d18750324e17fa63fcf6a", "deepprove_commitment": null}]
+    }
+  ],
+  "auto_rules": {"suspend_on": ["D-FNO", "D-DRF"]},
+  "experiments": {"ohttp_only": false}
+}

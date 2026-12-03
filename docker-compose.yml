@@ -3,7 +3,8 @@
 # 서비스는 자기 영역의 네트워크에만 붙는다. 두 영역에 걸친 서비스만 영역 사이를 이어 준다.
 #
 #   zone_a(업무망, 민감)  : terminal ─ gateway_core
-#   zone_b(연계체계)      : gateway_core ─ gateway_egress, node_int(기관 내부 AI)
+#   zone_b(연계체계)      : gateway_core ─ gateway_egress, node_int(기관 내부 AI), dlp(내용 판정, 8085)
+# pathmon(8086)·control(8087)은 w2-dev-b 가 zone_b 에 붙인다. N2SF_PATHMON_URL 을 주면 core·egress 가 이벤트를 보낸다.
 #   relay_net(외부 사업자): gateway_egress ─ relay
 #   zone_c(외부 AI, 공개) : relay ─ node
 name: n2sf-lab
@@ -16,12 +17,15 @@ services:
   terminal:
     <<: *app
     command: ["sleep", "infinity"]
-    volumes: ["./state/terminal:/state:ro"]
+    volumes: ["./state/terminal:/state:ro", "./state/issuer:/issuer:ro"]  # issuer: 시험 발급자(실제 Keycloak 이면 N2SF_TOKEN 사용)
     networks: [zone_a]
 
   gateway_core:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.core_app:app", "--host", "0.0.0.0", "--port", "8080", "--log-level", "warning"]
+    environment:
+      N2SF_DLP_URL: "http://dlp:8085"
+      N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-}"
     volumes:
       - "./state/core:/state:ro"
       - "${S_STORE:-./secure/s_plain}:/data/audit"
@@ -30,8 +34,15 @@ services:
   gateway_egress:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.egress_app:app", "--host", "0.0.0.0", "--port", "8081", "--log-level", "warning"]
+    environment: {N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-}"}
     volumes: ["./state/egress:/state:ro"]
     networks: [zone_b, relay_net]
+
+  dlp:
+    <<: *app
+    command: ["python", "-m", "uvicorn", "lab.services.dlp_app:app", "--host", "0.0.0.0", "--port", "8085", "--log-level", "warning"]
+    volumes: ["./state/dlp:/state:ro"]
+    networks: [zone_b]  # 경계 VM 내부망 전용. 업무망·외부망에서는 닿지 않는다
 
   node_int:
     <<: *app

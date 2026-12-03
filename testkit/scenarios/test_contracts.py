@@ -1,0 +1,290 @@
+"""계약·구조 시험(w2-dev-b·c 가 이어받는 경계).
+
+CT01~CT03: 스키마 판(DR-SCH-*), 판정 코드 사전(DR-SCH-10), dlp 판정을 코드로 옮기는 고정 표
+MA06: NFR-MAI-06 정적 검사(게이트웨이에 등급 결정 로직 0, backend.dlp 를 가져오지 않음)
+TL01: 텔레메트리 발행은 판정을 막지 않는다(NFR-AVL-02)
+PB01: 정책 묶음 서명·고정 키 값(DR-SCH-08)
+KS01: provision 키 분리(NFR-SEC-03)와 승인 모델 파일 해시(FR-NOD-04)
+API01~API02: core 판정 기록 API·dlp-svc 엔드포인트(IF-API)
+"""
+from __future__ import annotations
+
+import ast
+import copy
+import json
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.common import codes as code_table
+from backend.common.binding import body_digest
+from backend.common.grade import Grade
+from backend.common.policy import PolicyError, load_bundle, sign_bundle
+from backend.common.schema import errors as schema_errors
+from backend.common.schema import versions
+from backend.common.signing import KeyRing, SigningKey
+from backend.common.telemetry import TelemetryEmitter
+from backend.gateway.core.dlp_client import InProcessDlpClient
+from backend.gateway.core.pipeline import SendResult
+from backend.node.evidence import attach, build_evidence
+from backend.node.precheck import NodePrecheck
+from backend.node.weights import weights_sha256
+from lab import config
+from lab.services.runtime import build_dlp, load_catalog, load_documents
+from lab.store import load_ring, load_signing_key, read_json
+from lab.tools import issuer
+from lab.tools.provision import provision
+from testkit.clients.manifest_client import ManifestClient
+from testkit.fixtures import MOCK_MODEL_HASH, policy_source
+
+ROOT = Path(__file__).resolve().parents[2]
+WEIGHTS = ROOT / "lab" / "models" / "mock-llm-1.weights.json"
+
+
+# CT01~CT03 -------------------------------------------------------------------
+
+
+def test_ct01_schema_versions_are_published():
+    v = versions()
+    assert v["dlp_request"] == "1.1" and v["dlp_response"] == "1.1"
+    assert v["internal_certificate"] == "2" and v["node_evidence"] == "1" and v["telemetry_event"] == "1"
+    assert v["policy_bundle"] == "1" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "1"
+
+
+def test_ct02_code_dictionary_fills_only_confirmed_controls():
+    d = code_table.dictionary()
+    assert schema_errors("verdict_codes", d) == []
+    confirmed = {"IF-2", "IF-14", "N2SF-ORG1-1", "N2SF-ORG1-2"}
+    assert {c["control_id"] for c in d["confirmed_controls"]} == confirmed
+    for c in d["codes"]:
+        assert c["stage"] and c["meaning"] and c["action"] in ("PASS", "BLOCK", "HOLD", "RECORD")
+        assert c["control_id"] in confirmed | {"부록 1 확인 필요"} or (c["control_id"] == "-" and c["action"] == "PASS"), c
+
+
+def test_ct02_lab_scenario_expected_codes_are_unchanged_and_in_dictionary():
+    from lab.terminal.scenarios import SCENARIOS
+
+    known = {c["code"] for c in code_table.dictionary()["codes"]}
+    expected = sorted({code for s in SCENARIOS for code in s.expect_codes} | {"N-SIG"})
+    assert set(expected) <= known
+    assert len(SCENARIOS) == 21  # C08(검사 우회)는 bypass 도구로 따로 돌려 22건
+
+
+def test_ct03_dlp_to_code_mapping_is_a_fixed_table():
+    assert code_table.FLAG_CODES == {"LABEL_BELOW": "D-LBL", "FINGERPRINT_RAISED": "I-UPG", "RULE_RAISED": "I-EVD", "RULE_ABOVE_LABEL": "D-EVD", "REGISTRY_RECLASSIFY": "D-REG"}
+    assert code_table.REASON_CODES == {"UNLABELED": "B-UNR", "GRADE_OVER_CEILING": "B-GRD", "ADVISORY": "B-HLD", "RISK": "B-RSK"}
+    assert code_table.map_dlp("BLOCK", ["GRADE_OVER_CEILING"], [["LABEL_BELOW", "FINGERPRINT_RAISED"]]) == ["D-LBL", "I-UPG", "B-GRD"]
+    assert code_table.map_dlp("PASS", [], [["DEFAULT_GRADE"]]) == []
+    for bad in [("PASS", ["ADVISORY"], []), ("BLOCK", [], []), ("PASS", [], [["NEW_FLAG"]]), ("MAYBE", [], []), ("HOLD", ["NEW_REASON"], [])]:
+        with pytest.raises(ValueError):
+            code_table.map_dlp(*bad)
+
+
+# MA06 정적 검사 --------------------------------------------------------------
+
+
+def _imports(pkg_dir: Path, pkg: str) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for path in pkg_dir.rglob("*.py"):
+        rel = path.relative_to(ROOT).with_suffix("")
+        module = ".".join(rel.parts)
+        package = module if path.name == "__init__.py" else module.rsplit(".", 1)[0]
+        names: set[str] = set()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names.update(a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ""
+                if node.level:
+                    parts = package.split(".")
+                    base = ".".join(parts[: len(parts) - node.level + 1] + ([base] if base else []))
+                names.add(base)
+                names.update(f"{base}.{a.name}" for a in node.names)
+        out[module] = names
+    return out
+
+
+def test_ma06_gateway_has_no_grade_decision_logic():
+    banned = ("backend.dlp",)
+    banned_names = {"backend.common.grade.highest", "backend.common.grade.UNRESOLVED_DEFAULT"}
+    for module, names in _imports(ROOT / "backend" / "gateway", "backend.gateway").items():
+        assert not [n for n in names if n.startswith(banned)], module
+        assert not (names & banned_names), module
+    for path in (ROOT / "backend" / "gateway").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        for word in ("GradeCombiner", "decisive_floor", "advisory_floor", "SentenceIndex", "EvidenceEngine"):
+            assert word not in text, f"{path.name}: {word}"
+
+
+def test_ma06_dlp_and_node_boundaries():
+    for module, names in _imports(ROOT / "backend" / "dlp", "backend.dlp").items():
+        assert not [n for n in names if n.startswith("backend.gateway")], module
+    for module, names in _imports(ROOT / "backend" / "node", "backend.node").items():
+        assert all(not n.startswith("backend.") or n.startswith(("backend.common", "backend.node", "backend.ohttp")) for n in names), module
+
+
+# TL01 텔레메트리 --------------------------------------------------------------
+
+
+def test_tl01_telemetry_never_blocks_and_drops_when_full():
+    tel = TelemetryEmitter("http://127.0.0.1:9", "core", timeout=0.2, max_queue=5)
+    started = time.perf_counter()
+    for _ in range(300):
+        tel.emit("dlp", "pass", latency_ms=1.0)
+    assert time.perf_counter() - started < 1.0
+    assert tel.dropped > 0 and tel.stats()["url_set"] is True
+    assert tel.emit("no-such-stage", "pass") is None and tel.invalid == 1
+
+
+# PB01 정책 묶음 --------------------------------------------------------------
+
+
+def test_pb01_policy_bundle_signature_and_pins():
+    key = SigningKey.generate("POL-ADMIN-01")
+    ring = KeyRing([key.verify_key()])
+    signed = sign_bundle(key, policy_source())
+    bundle = load_bundle(signed, ring)
+    assert bundle.key_pin("ext-ai")["key_id"] == 1 and bundle.destination_for("ext-gpt2").dest_id == "ext-ai"
+    assert bundle.ohttp_only_allowed is False
+    forged = copy.deepcopy(signed)
+    forged["destinations"][0]["grade_ceiling"] = "S"
+    with pytest.raises(PolicyError):
+        load_bundle(forged, ring)
+    unfinished = policy_source()
+    unfinished["transport"]["key_pins"][0]["config_sha256"] = "provision"
+    with pytest.raises(PolicyError):
+        sign_bundle(key, unfinished)
+
+
+# KS01 키 분리·모델 해시 -------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def state(tmp_path_factory) -> Path:
+    out = tmp_path_factory.mktemp("prov") / "state"
+    provision(ROOT / "lab" / "datasets", out)
+    return out
+
+
+def _private_ids(directory: Path) -> set[str]:
+    found = set()
+    for path in directory.rglob("*.json"):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and "private" in doc:
+            found.add(doc["key_id"] if isinstance(doc.get("key_id"), str) else path.stem)
+        if isinstance(doc, dict) and "d" in doc and "kid" in doc:
+            found.add(doc["kid"])
+    return found
+
+
+def test_ks01_each_service_directory_holds_only_its_own_keys(state):
+    assert _private_ids(state / "core") == {"INST-CERT-01", "BOUNDARY-01"}
+    assert (state / "core" / "keys" / "hmac_key.json").exists()
+    assert _private_ids(state / "dlp") == set() and not (state / "dlp" / "keys" / "hmac_key.json").exists()
+    assert _private_ids(state / "egress") == set()
+    assert _private_ids(state / "node") == {"NODE-EXT-01", "ohttp_private"}
+    assert _private_ids(state / "node_int") == {"NODE-INT-01"}
+    assert _private_ids(state / "terminal") == {"user-001"}
+    assert _private_ids(state / "issuer") == {"TEST-ISSUER-01"}
+    assert _private_ids(state / "admin") == {"POL-ADMIN-01"}
+    master = read_json(state / "core" / "keys" / "hmac_key.json")["key"]
+    assert master not in json.dumps(read_json(state / "dlp" / "keys" / "dlp_hmac.json"))
+    # 노드는 기관 확인서 공개키만 받는다
+    assert [r["key_id"] for r in read_json(state / "node" / "inst_cert_ring.json")] == ["INST-CERT-01"]
+
+
+def test_ks01_approved_model_hash_matches_mock_weights_file(state):
+    sha = weights_sha256(WEIGHTS)
+    assert sha == MOCK_MODEL_HASH
+    source = read_json(ROOT / "config" / "policy" / "policy.json")
+    bundle = load_bundle(read_json(state / "core" / "policy" / "policy_bundle.json"), load_ring(state / "core" / "rings" / "policy.json"))
+    for d in source["destinations"]:
+        assert all(m["file_sha256"] == sha for m in d["approved_models"])
+    assert bundle.destinations["ext-ai"].model_ok("mock-llm-1", sha)
+    assert bundle.key_pin("ext-ai")["config_sha256"] != "provision"
+
+
+# API01~API02 lab 서비스 -------------------------------------------------------
+
+
+def _node_sender(state: Path):
+    ring = load_ring(state / "node" / "inst_cert_ring.json")
+    nodes = {"ext-ai": (NodePrecheck("ext-ai", Grade.O, ring), load_signing_key(state / "node" / "evidence_signing.json")),
+             "int-ai": (NodePrecheck("int-ai", Grade.S, ring), load_signing_key(state / "node_int" / "evidence_signing.json"))}
+
+    async def send(dest, envelope, path_mode):
+        precheck, key = nodes[dest.dest_id]
+        cert, salt, body = envelope["certificate"], envelope["salt"], envelope["body"]
+        assert body_digest(salt, body) == cert["body_digest"]
+        if not precheck.check(cert, salt, body).ok:
+            return SendResult(403, {"error": {"code": "N-SIG"}})
+        resp = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "모의 응답"}}], "model": "mock-llm-1"}
+        ev = build_evidence(key, cert=cert, salt_hex=salt, body=body, response=resp, model_id="mock-llm-1", model_hash=weights_sha256(WEIGHTS))
+        return SendResult(200, attach(resp, ev), None, "relay-lab-1", "ohttp")
+
+    return send
+
+
+def test_api01_core_endpoints_and_verdict_api(state, tmp_path, monkeypatch):
+    from lab.services import core_app
+
+    monkeypatch.setattr(config, "STATE_DIR", state / "core")
+    monkeypatch.setattr(config, "AUDIT_DIR", tmp_path / "audit")
+    monkeypatch.setattr(core_app, "send", _node_sender(state))
+    term = state / "terminal"
+    client = ManifestClient(load_catalog(term), load_documents(term), load_signing_key(term / "keys" / "user-001.json"))
+    token = issuer.mint(issuer.load_private(state / "issuer"), "user-001")
+    headers = {"authorization": f"Bearer {token}", "x-n2sf-terminal-id": "TERM-LAB-001"}
+
+    def summary(session):
+        return client.request("TPL-SUMMARY-01", session, model="ext-ai").slot("length", "3문장").slot("lang", "한국어로")
+
+    with TestClient(core_app.app) as tc:
+        core_app.runtime.pipeline.dlp = InProcessDlpClient(build_dlp(state / "dlp").judge)
+        health = tc.get("/healthz").json()
+        assert health["policy_version"] == "p-2026-12-04-lab-1" and health["schemas"]["internal_certificate"] == "2"
+        no_token = tc.post("/v1/chat/completions", json=summary("sess-api0-0001").document("D-1001").build())
+        assert no_token.status_code == 403 and no_token.json()["n2sf"]["codes"] == ["B-AUT"]
+        blocked = tc.post("/v1/chat/completions", json=summary("sess-api0-0002").document("D-3001", claimed="C").build(claimed_grade="C"), headers=headers)
+        assert blocked.status_code == 403 and blocked.json()["n2sf"]["codes"] == ["B-GRD"]
+        ok = tc.post("/v1/chat/completions", json=summary("sess-api0-0003").document("D-1001").free_text("일정 위주로").build(), headers=headers)
+        body = ok.json()
+        assert ok.status_code == 200 and body["n2sf"]["action"] == "PASS" and body["choices"][0]["message"]["content"] == "모의 응답"
+        assert body["n2sf"]["evidence_check"] == "일치" and [s["stage"] for s in body["n2sf"]["stages"]][-1] == "record"
+
+        listing = tc.get("/v1/verdicts").json()
+        assert listing["record_version"] == "1" and listing["count"] == 3
+        assert [r["action"] for r in listing["records"]] == ["PASS", "BLOCK", "BLOCK"]
+        for r in listing["records"]:
+            assert schema_errors("verdict_record", r) == []
+        assert tc.get("/v1/verdicts", params={"action": "BLOCK", "code": "B-GRD"}).json()["count"] == 1
+        ref = body["n2sf"]["request_ref"]
+        assert tc.get(f"/v1/verdicts/{ref}").json()["cert_hash"]
+        assert tc.get("/v1/verdicts/" + "0" * 64).status_code == 404
+        assert tc.get("/v1/codes").json()["dictionary_version"]
+        dumped = json.dumps(listing, ensure_ascii=False)
+        assert "user-001" not in dumped and "TERM-LAB-001" not in dumped and "일정 위주로" not in dumped
+    assert (tmp_path / "audit" / "audit.jsonl").exists() and (tmp_path / "audit" / "certificates.jsonl").exists()
+
+
+def test_api02_dlp_service_endpoints(state, monkeypatch):
+    from lab.services import dlp_app
+
+    monkeypatch.setattr(config, "STATE_DIR", state / "dlp")
+    monkeypatch.setattr(config, "DLP_SCOPE", "")
+    with TestClient(dlp_app.app) as tc:
+        health = tc.get("/healthz").json()
+        assert health["ok"] and health["scope_counts"]["blank"] == 34
+        req = {
+            "contract_version": "1.1", "request_ref": "cd" * 32, "scope_version": health["scope_version"],
+            "destination": {"dest_id": "ext-ai", "grade_ceiling": "O"}, "session_floor": "O", "claimed_grade": "O",
+            "components": [{"cid": "c1", "kind": "free_text", "target": "free_text", "available": True, "texts": ["민원인 010-1234-5678 회신"],
+                            "doc_id": None, "claimed_grade": "O", "label": {"source": "author", "grade": "O", "sig_ok": True}, "notes": []}],
+        }
+        r = tc.post("/v1/dlp/judge", json=req)
+        assert r.status_code == 200 and r.json()["verdict"] == "HOLD" and "010-1234-5678" not in r.text
+        bad = tc.post("/v1/dlp/judge", json={**req, "scope_version": "s-other"})
+        assert bad.status_code == 400 and bad.json()["error"] == "bad_request"
+        assert tc.post("/v1/dlp/judge", content=b"{not json").status_code == 400

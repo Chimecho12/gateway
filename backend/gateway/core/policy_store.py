@@ -1,0 +1,41 @@
+"""core 가 쓰는 정책 상태(PolicyStore).
+
+서명 검증을 마친 정책 묶음 위에 목적지 상태 파일(정지·재개 기록)을 겹쳐 현재 상태를 낸다.
+상태 파일은 pathmon·control 이 backend.common.policy.append_status 로 갱신하고(w2-dev-b),
+core 는 요청마다 수정 시각만 보고 바뀌었을 때 다시 읽는다. 승인 목록 밖이거나 정지된 목적지는 B-APV.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+from backend.common.policy import Destination, PolicyBundle, effective_status, read_status
+from backend.common.signing import KeyRing
+
+
+class PolicyStore:
+    def __init__(self, bundle: PolicyBundle, ring: KeyRing, status_path: Path | None = None) -> None:
+        self._bundle = bundle
+        self._ring = ring
+        self._status_path = status_path
+        self._mtime: tuple[int, int] | None = None
+        self._current = bundle
+
+    def current(self) -> PolicyBundle:
+        if self._status_path is None:
+            return self._current
+        mtime = (lambda st: (st.st_mtime_ns, st.st_size))(self._status_path.stat()) if self._status_path.exists() else None
+        if mtime != self._mtime:
+            status = effective_status(self._bundle, read_status(self._status_path), self._ring)
+            overrides = {d: s for d, s in status.items() if s != self._bundle.destinations[d].status}
+            self._current = replace(self._bundle, status_overrides=overrides)
+            self._mtime = mtime
+        return self._current
+
+    def resolve(self, model: str) -> tuple[Destination | None, PolicyBundle, str | None]:
+        """(목적지, 현재 정책, 거부 코드). 거부 코드는 승인 목록 밖·정지면 B-APV."""
+        policy = self.current()
+        dest = policy.destination_for(model)
+        if dest is None or policy.status_of(dest.dest_id) != "active":
+            return dest, policy, "B-APV"
+        return dest, policy, None

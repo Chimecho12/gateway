@@ -68,7 +68,7 @@ NCSC는 이 원칙들을 새 'Cross domain approach and architecture'로 대체�
 
 ### 2.3 규칙 구조
 rule_id, title, tier, target_strength, pattern, validator, context_terms·context_window, grade 또는 grade_by_ho, legal_chain, positives(합성 양성 표본), note.
-원본: backend/gateway/evidence/data/baseline_source.json
+원본: backend/dlp/engines/baseline/data/baseline_source.json
 
 ### 2.4 결정 규칙과 경보 규칙, 승격 시험
 - 결정 규칙(DECISIVE): 등급을 올린다. 내리지는 않는다.
