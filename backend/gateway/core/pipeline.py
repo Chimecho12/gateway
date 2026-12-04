@@ -5,9 +5,11 @@
   2 posture      단말 상태: 12/7 전에는 '미확인' 기록만
   3 format       형식: 엄격 파싱·스키마(B-SCH), 라벨 읽기, 권위 본문 재조립, 완전 피복(D-COV), 목적지 승인(B-APV)
   4 dlp          내용 판정: dlp-svc 판정을 사전의 고정 표로 코드로 옮김(B-GRD, B-HLD, B-RSK, B-UNR 등)
-  5 certificate  확인서: 내부 확인서 발급(경로 ② 실험 정책이면 끔, 실험 정책 없이 ② 면 B-PTH)
+  5 certificate  확인서: 내부 확인서 발급(경로 ② 실험 정책이면 끔, 실험 정책 없이 ② 면 B-PTH).
+                 노드에는 외부용 확인서 v2(공용 경계 키 서명, 커밋먼트)를 보낸다. 현행 확인서(O1 구성)는
+                 서명된 실험 정책 current_certificate 와 실험자 역할이 모두 있을 때만 고르고, 아니면 B-IDN(FR-CRT-09)
   6 send         송신: egress 또는 내부 노드로 봉투 전달(B-TRN + T-*/N-*)
-  7 import       반입 판정: 처리 증거 6단계 대조(D-EVI, D-FNO, D-DRF, D-SWP, D-RPL)
+  7 import       반입 판정: 처리 증거 6단계 대조(D-EVI, D-FNO, D-DRF, D-SWP, D-RPL). D-SWP 에서 커밋먼트를 c_salt 로 연다
   8 deliver      전달: 응답 원장·세션 하한 갱신 후 업무망으로
   9 record       기록: 판정 기록 저장, 단계별 텔레메트리 발행
 어느 단계든 예외·시간 초과·dlp-svc 무응답이면 B-ERR 로 막는다(_error 가 예외 시 유일한 종료).
@@ -33,7 +35,7 @@ from backend.common.signing import KeyRing
 from backend.common.telemetry import TelemetryEmitter
 
 from .auth import AuthError, TokenVerifier
-from .certificate import CertificateInput, CertificateIssuer, IssuedCertificate
+from .certificate import CERT_PROFILES, DEFAULT_CERT_PROFILE, CertificateInput, CertificateIssuer, IssuedCertificate
 from .dlp_client import DlpClient, DlpUnavailable
 from .import_judge import ImportJudge, ImportResult, SentContext
 from .labels.reader import LabelReader, Reading
@@ -60,6 +62,7 @@ class RequestMeta:
     authorization: str | None = None
     terminal_id: str | None = None
     transport: str | None = None
+    cert_profile: str | None = None  # x-n2sf-certificate-profile: external(기본) | current(O1 실험, 정책·역할 둘 다 필요)
 
 
 @dataclass
@@ -103,6 +106,7 @@ class Decision:
     path_mode: str | None = None
     experimental: bool = False
     key_pin: dict | None = None
+    cert_profile: str = DEFAULT_CERT_PROFILE
 
 
 @dataclass
@@ -227,6 +231,9 @@ class GatewayPipeline:
         if path_mode not in PATH_MODES:
             return self._stop(run, ctx, "block", ["B-SCH"], "경로 헤더 값 오류", audit={"reason": "경로 헤더 값 오류"})
         ctx.path_mode = path_mode
+        cert_profile = meta.cert_profile or DEFAULT_CERT_PROFILE
+        if cert_profile not in CERT_PROFILES:
+            return self._stop(run, ctx, "block", ["B-SCH"], "확인서 구성 헤더 값 오류", audit={"reason": "확인서 구성 헤더 값 오류"})
         try:
             req = parse_request(body)
         except SchemaViolation as exc:
@@ -305,6 +312,8 @@ class GatewayPipeline:
             return self._stop(run, ctx, "block", codes + ["B-PTH"], "실험자 역할 필요", **common)
         elif path_mode == "plain" and policy.transport.get("mode") != "plain_allowed":
             return self._stop(run, ctx, "block", codes + ["B-PTH"], "정책이 OHTTP 를 요구하는데 경로 ①", **common)
+        elif cert_profile == "current" and (refused := self._current_certificate_refusal(principal.roles, policy.current_certificate_allowed, path_mode)):
+            return self._stop(run, ctx, "block", codes + ["B-IDN"], refused, **common)
         elif path_mode == "ohttp-only":
             if not policy.ohttp_only_allowed:
                 return self._stop(run, ctx, "block", codes + ["B-PTH"], "실험 정책 없이 경로 ②", **common)
@@ -350,10 +359,28 @@ class GatewayPipeline:
             )
         )
         audit["cert_hash"] = issued.cert_hash
-        # 평문 경로는 실험 정책(transport.mode = plain_allowed)으로만 열리며, 그 사실을 판정 기록 단계 메모에 남긴다(FR-ENC-10).
-        run.done("pass", note="실험 정책 plain_allowed: 경로 ① 평문 중계 허용" if path_mode == "plain" else None)
+        # 평문 경로(transport.mode = plain_allowed)와 현행 확인서(current_certificate)는 실험 정책으로만 열리며,
+        # 그 사실을 판정 기록 단계 메모와 experimental 에 남긴다(FR-ENC-10, FR-CRT-09). 화면은 experimental 로 실험 정책 배너를 띄운다.
+        profile = cert_profile if dest.via_ohttp else DEFAULT_CERT_PROFILE
+        notes = []
+        if dest.via_ohttp and path_mode == "plain":
+            notes.append("실험 정책 plain_allowed: 경로 ① 평문 중계 허용")
+        if profile == "current":
+            notes.append("실험 정책 current_certificate: 노드에 현행 확인서(기관 키 서명·세션 연쇄, O1 구성)")
+        run.done("pass", note="; ".join(notes) or None)
         return Decision("PASS", codes + ["PASS"], outbound_body=outbound, certificate=issued, stages=run.fill(), ctx=ctx,
-                        experimental=dest.via_ohttp and path_mode == "plain", **common)
+                        experimental=dest.via_ohttp and (path_mode == "plain" or profile == "current"), cert_profile=profile, **common)
+
+    @staticmethod
+    def _current_certificate_refusal(roles, policy_allows: bool, path_mode: str) -> str | None:
+        """현행 확인서 구성(FR-CRT-09)을 열 수 없는 이유. 경로 ①·② 와 같은 이중 조건(서명된 실험 정책 + 실험자 역할)에 경로 ③ 만."""
+        if EXPERIMENTER_ROLE not in roles:
+            return "실험자 역할 필요(현행 확인서)"
+        if not policy_allows:
+            return "실험 정책 없이 현행 확인서"
+        if path_mode != DEFAULT_PATH:
+            return "현행 확인서 실험은 경로 ③ 에서만"
+        return None
 
     @staticmethod
     def _audit_dlp(audit: dict, dlp: dict, statement: dict) -> None:
@@ -400,9 +427,14 @@ class GatewayPipeline:
                 # 6 송신
                 t = time.perf_counter()
                 sent_cert = None
+                salt = None
                 if issued is not None:
-                    sent_cert = self.issuer.for_external_node(issued) if dest.via_ohttp else issued.cert
-                envelope = {"certificate": sent_cert, "salt": issued.salt_hex if issued else None, "body": decision.outbound_body}
+                    sent_cert = self.issuer.node_certificate(issued, decision.cert_profile) if dest.via_ohttp else issued.cert
+                    # 외부용 확인서는 salt 를 안에 담는다(FR-CRT-08). 따로 넘기는 salt 는 내부 확인서·현행 확인서뿐이다.
+                    salt = None if sent_cert is not issued.cert else issued.salt_hex
+                envelope = {"certificate": sent_cert, "salt": salt, "body": decision.outbound_body}
+                if dest.via_ohttp:
+                    envelope["certificate_profile"] = decision.cert_profile
                 if decision.ctx is not None and decision.ctx.request_ref:
                     envelope["request_ref"] = decision.ctx.request_ref  # egress 텔레메트리의 요청 상관(기관 HMAC 참조값, 바깥으로 나가지 않음)
                 result = await sender(dest, envelope, decision.path_mode or DEFAULT_PATH)
@@ -421,7 +453,7 @@ class GatewayPipeline:
                     if sent_cert is None:
                         stages.append(StageResult("import", "skipped", [], 0.0, "실험 정책: 처리 증거 대조 끔"))
                     else:
-                        import_result = self.importer.judge(SentContext.from_certificate(sent_cert), dest, payload)
+                        import_result = self.importer.judge(SentContext.from_certificate(sent_cert, issued), dest, payload)
                         evidence_hash = import_result.evidence_hash
                         decision.audit["import"] = import_result.record()
                         if not import_result.ok:
@@ -462,7 +494,7 @@ class GatewayPipeline:
         record["stages"].append(StageResult("record", "pass", [], (time.perf_counter() - t) * 1000).record())
         self.store.append(record)
         if decision.certificate is not None:
-            self.store.store_certificate(decision.certificate.cert)
+            self.store.store_certificate(decision.certificate.cert, decision.certificate.c_salt_hex)
         self._emit(decision, record, resp_kind, relay_id)
         return record
 

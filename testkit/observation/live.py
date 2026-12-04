@@ -1,9 +1,10 @@
 """관측 시나리오 O01(누가 무엇을 봤나, 경로 ①②③)과 O01+(확정 미탐 표본의 노출). 로컬 스택(scripts/local_up.sh)이 떠 있어야 한다.
 
-요청은 단말 클라이언트로 core 에 보내고, 릴레이·노드가 각자 남긴 시험 관측 기록(.run/obs/*.jsonl, backend.common.observation v1)을
+요청은 단말 클라이언트로 core 에 보내고, 릴레이·노드가 각자 남긴 시험 관측 기록(.run/obs/*.jsonl, backend.common.observation v2)을
 요청 앞뒤의 파일 위치로 잘라 그 요청이 만든 기록만 센다. 경로 ②는 실행하는 동안만 실험 정책 ohttp_only 와 노드의 확인서 없는 요청 처리를 켠다.
 O01+ 의 표본은 합성 말뭉치(lab/datasets/corpus)의 S·C 문서 앞부분을 자유 입력으로 보내 경로 ③에서 DLP 가 통과시킨 것(확정 미탐)이다.
 표본 내용과 요청 참조값 원값은 결과에 남기지 않는다(문서 ID 와 개수만).
+판정은 관측 기준 2판(inst_fields)으로 하고, 같은 기록을 1판으로 센 값(inst_fields_prev)과 그 기준의 판정을 '이전 기준' 으로 함께 남긴다.
   python -m testkit.observation.live --obs-dir .run/obs
 """
 from __future__ import annotations
@@ -81,20 +82,28 @@ def summarize(path: str, cuts: list[Cut], replies: list[dict]) -> dict:
     relay = [r for c in cuts for r in c.relay]
     node = [r for c in cuts for r in c.node]
     fields = sorted({f for r in node for f in r["inst_fields"]})
+    prev_of = lambda r: r.get("inst_fields_prev", r["inst_fields"])  # noqa: E731  기록 v1 에는 1판 값만 있다
+    fields_prev = sorted({f for r in node for f in prev_of(r)})
     conn = sorted(f for f in fields if f in CONNECTION_FIELDS)
     relay_plain = sum(1 for r in relay if r["plaintext_visible"])
     node_inst = sum(1 for r in node if r["inst_fields_present"])
+    node_inst_prev = sum(1 for r in node if prev_of(r))
     if not relay:
         verdict, observed = "precondition", f"릴레이 기록 없음(응답 {', '.join(sorted({x['action'] for x in replies}))})"
+        prev_verdict = "precondition"
     elif path == "plain":
         verdict = "met" if relay_plain >= 1 else "not_met"
         observed = f"릴레이 평문 보임 {relay_plain}/{len(relay)}건"
+        prev_verdict = verdict
     else:
         verdict = "met" if relay_plain == 0 and node_inst == 0 else "not_met"
         observed = f"릴레이 평문 보임 {relay_plain}/{len(relay)}건, 노드 기관 식별 필드 있음 {node_inst}/{len(node)}건(연결 계층 {len(conn)}종)"
+        prev_verdict = "met" if relay_plain == 0 and node_inst_prev == 0 else "not_met"
     note = None
-    if path == "ohttp" and node_inst:
-        note = f"고정 기준이 집계한 노드 노출 필드: {', '.join(fields)}."
+    if path != "plain" and node_inst:
+        note = f"2판 기준이 집계한 노드 노출 필드: {', '.join(fields)}."
+    elif path != "plain" and fields_prev:
+        note = f"이전 기준(1판)만 센 필드: {', '.join(fields_prev)}(2판은 모든 기관이 같은 값인 공용 경계 키 ID 와 운반 헤더 자체를 세지 않는다)."
     if path == "plain":
         note = "경로 ①은 비교용 실험 정책(transport.mode = plain_allowed)에서만 나간다."
     return {
@@ -102,9 +111,11 @@ def summarize(path: str, cuts: list[Cut], replies: list[dict]) -> dict:
         "relay": {"records": len(relay), "plaintext_visible": relay_plain, "content_types": sorted({r["content_type"] or "-" for r in relay}),
                   "bytes": [r["bytes"] for r in relay]},
         "node": {"records": len(node), "inst_fields_present": node_inst, "inst_fields": fields, "connection_fields": conn,
+                 "inst_fields_prev_present": node_inst_prev, "inst_fields_prev": fields_prev,
                  "src_addrs": sorted({r["src_addr"] or "-" for r in node})},
         "replies": [{"action": x["action"], "codes": x["codes"]} for x in replies],
         "expect": criteria.O01_EXPECT[path], "observed": observed, "verdict": verdict, "note": note,
+        "previous": {"edition": criteria.PREVIOUS["edition"], "fixed_at": criteria.PREVIOUS["fixed_at"], "verdict": prev_verdict},
     }
 
 
@@ -172,7 +183,8 @@ def _run(obs_dir: Path, live: str, n: int, samples: int) -> tuple[dict, dict]:
     finally:
         _ctl("uncertified", "off")
     now = round(time.time(), 3)
-    o01_data = {"generated_at": now, "fixed_at": criteria.FIXED_AT, "requests_per_path": n,
+    o01_data = {"generated_at": now, "fixed_at": criteria.FIXED_AT, "criteria_edition": criteria.EDITION,
+                "previous_fixed_at": criteria.PREVIOUS["fixed_at"], "requests_per_path": n,
                 "paths": [summarize(p, *o01[p]) for p in PATHS]}
     rows = []
     for p in PATHS:
@@ -185,19 +197,30 @@ def _run(obs_dir: Path, live: str, n: int, samples: int) -> tuple[dict, dict]:
         else:
             verdict = "met" if exposed == 0 else "not_met"
         rows.append({"path": p, "label": LABEL[p], "exposed": exposed, "total": total, "expect": criteria.O01PLUS_EXPECT[p], "verdict": verdict})
-    plus = {"generated_at": now, "fixed_at": criteria.FIXED_AT, "candidates": tried, "samples": len(misses),
+    plus = {"generated_at": now, "fixed_at": criteria.FIXED_AT, "criteria_edition": criteria.EDITION, "candidates": tried, "samples": len(misses),
             "sample_doc_ids": [d for d, _ in misses], "rows": rows}
     return o01_data, plus
 
 
 def o01_markdown(d: dict) -> list[str]:
+    def prev(p: dict) -> str:
+        pv = p.get("previous") or {}
+        if p["path"] == "plain":
+            return report.JUDGE[pv.get("verdict", p["verdict"])]
+        names = ", ".join(p["node"].get("inst_fields_prev", [])) or "없음"
+        return f"{p['node'].get('inst_fields_prev_present', 0)}건({names}) → {report.JUDGE[pv.get('verdict', p['verdict'])]}"
+
     rows = [[p["label"], f"{p['relay']['records']}건, 평문 보임 {p['relay']['plaintext_visible']}", ", ".join(p["relay"]["content_types"]),
              f"{p['node']['records']}건, 기관 식별 필드 있음 {p['node']['inst_fields_present']}", ", ".join(p["node"]["connection_fields"]) or "없음",
-             p["expect"], report.JUDGE[p["verdict"]], p["note"] or ""] for p in d["paths"]]
+             p["expect"], report.JUDGE[p["verdict"]], prev(p), p["note"] or ""] for p in d["paths"]]
+    edition = d.get("criteria_edition", 1)
     return ["# O01 누가 무엇을 봤나(경로 ①②③)", "", f"> {report.BANNER}", "",
             f"`python -m testkit.observation.live` 가 만든다. 경로마다 정상 요청 {d['requests_per_path']}건을 보내고, 릴레이·노드가 남긴 시험 관측 기록 중 그 요청이 만든 것만 셌다.",
-            "기록에는 본문·필드 값이 없고 해시와 필드 이름만 있다.", "",
-            *report.table(["경로", "릴레이", "릴레이 Content-Type", "노드", "노드 연결 계층 식별", "기대", "판정", "비고"], rows), ""]
+            "기록에는 본문·필드 값이 없고 해시와 필드 이름만 있다.",
+            f"판정은 관측 기준 {edition}판(고정일 {d['fixed_at']}, criteria.md)으로 했다. '이전 기준' 열은 같은 기록을 1판(고정일 {d.get('previous_fixed_at', '-')})으로 센 노드 기관 식별 필드와 그 기준의 판정이다(판정에는 쓰지 않는다).",
+            "경로 ③ 은 기본 구성(외부용 확인서 v2, 공용 경계 키 서명)으로 보냈다.", "",
+            *report.table(["경로", "릴레이", "릴레이 Content-Type", "노드", "노드 연결 계층 식별", "기대", "판정(2판)", "이전 기준(1판)", "비고"], rows), "",
+            "주장 수위: 조건 C1~C4 아래에서의 결과다. 공용 경계 키는 승인된 기관 수(익명 집합 N)만큼만 가리며, 클라이언트 익명 인증(Privacy Pass 등)은 범위 밖이다."]
 
 
 def plus_markdown(d: dict) -> list[str]:

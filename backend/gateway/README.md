@@ -8,8 +8,8 @@ core 는 단말 요청을 고정 단계(인증 → 단말 상태 → 형식 → 
 | `core/auth.py`, `core/posture.py` | 인증(OIDC, 구현은 `backend/common/oidc.py`), 단말 상태 |
 | `core/manifest/`, `core/labels/` | 매니페스트 재조립·피복 검사, 문서 라벨 읽기 |
 | `core/dlp_client.py` | dlp-svc 호출(IF-API-04, 실패하면 B-ERR) |
-| `core/certificate.py` | 내부 확인서 v3, 별도 경계 키로 서명한 외부 노드용 최소 확인서 v1 |
-| `core/import_judge.py` | 응답 반입 판정(처리 증거·모델 해시·노드 키·응답 해시) |
+| `core/certificate.py` | 내부 확인서 v3(기관 확인서 키 서명), 외부용 확인서 v2(`backend/common/xcert.py`, 공용 경계 키 서명, 기관 식별 필드는 `cert_commitment` 안에만) |
+| `core/import_judge.py` | 응답 반입 판정(처리 증거·모델 해시·노드 키·확인서 결속과 커밋먼트 열기·응답 해시) |
 | `core/records.py`, `core/statement.py` | 판정 기록 v2, 등급 근거서·안내문 |
 | `core/policy_store.py` | 정책 묶음·목적지 상태 |
 | `egress/guard/` | 송신 검사(TransportGuard, B-PTH·B-KEY·B-IDN, README 따로) |
@@ -19,15 +19,25 @@ core 는 단말 요청을 고정 단계(인증 → 단말 상태 → 형식 → 
 
 | 방향 | 형식 |
 |---|---|
-| 단말 → core | `POST /v1/chat/completions`, `authorization: Bearer <OIDC>`, `x-n2sf-transport: ohttp(기본) / ohttp-only / plain`, `x-n2sf-terminal-id`. 본문은 매니페스트(`backend/common/schemas/manifest.schema.json`) |
+| 단말 → core | `POST /v1/chat/completions`, `authorization: Bearer <OIDC>`, `x-n2sf-transport: ohttp(기본) / ohttp-only / plain`, `x-n2sf-terminal-id`, `x-n2sf-certificate-profile: external(기본) / current(O1 실험)`. 본문은 매니페스트(`backend/common/schemas/manifest.schema.json`) |
 | core 읽기 | `GET /v1/verdicts?limit&action&code&dest_id&path_mode&since`, `GET /v1/verdicts/{request_ref}`(관리자 전용 판정 기록), `GET /v1/codes`(판정 코드 사전) |
-| core → egress | `POST /send`: 확인서 + 재조립 본문. egress 는 등록부·서명 키를 갖지 않는다 |
-| egress → 릴레이 | 경로 ③ `ohttp`(확인서를 캡슐 안 헤더에), ② `ohttp-only`(실험 정책), ① `plain`(비교용, 정책 `transport.mode = plain_allowed` 일 때만) |
+| core → egress | `POST /send`: 노드로 보낼 확인서 + `certificate_profile` + 재조립 본문. 외부용 확인서면 `salt` 는 null(확인서 안에 있음). egress 는 등록부·서명 키를 갖지 않고 공용 경계 공개키 링만 갖는다 |
+| egress → 릴레이 | 경로 ③ `ohttp`(외부용 확인서를 캡슐 안 BHTTP 헤더 `n2sf-certificate` 하나에), ② `ohttp-only`(실험 정책), ① `plain`(비교용, 정책 `transport.mode = plain_allowed` 일 때만) |
 | core·egress → pathmon | 텔레메트리 이벤트 v1(`telemetry_event.schema.json`), 실패해도 판정 경로는 계속 |
 
 판정 기록 읽기 API는 `n2sf-admin` 토큰을 검증한다. 관리망의 control도 같은 토큰을 검증하고 core에 전달한다. v2 기록은 구성요소별 규칙 ID를 포함하며 기존 v1 기록도 읽을 수 있다.
 
-외부 송신 요청은 core와 egress 사이의 전용 키로 인증한다. 경로 ①·②에는 서명된 실험 정책과 `n2sf-experimenter` 역할이 필요하다. 경로 ①·③의 외부 노드는 최소 확인서만 받고, core는 실제로 보낸 확인서에 처리 증거를 대조한다.
+외부 송신 요청은 core와 egress 사이의 전용 키로 인증한다. 경로 ①·②에는 서명된 실험 정책과 `n2sf-experimenter` 역할이 필요하다.
+
+경로 ①·③의 외부 노드는 외부용 확인서 v2(FR-CRT-03~08, DR-SCH-04)만 받는다. 담기는 필드는 11개다: xcert_version, nonce, issued_at, expires_at, dest_id, grade_ceiling, salt, body_digest, cert_commitment, boundary_kid, boundary_sig.
+- 기관 확인서 키 ID, 세션 연쇄, 정책·등록부·카탈로그 판, 사용자·단말·요청 참조값은 넣지 않는다. 대신 `cert_commitment = SHA-256(c_salt ‖ JCS(내부 확인서))` 로만 가리킨다.
+- c_salt 는 요청마다 32바이트 무작위다. core 의 내부 확인서 보관소(`S_STORE/commitment_salts.jsonl`)에만 두며 판정 기록·읽기 API·텔레메트리에는 넣지 않는다.
+- 서명은 승인된 기관 게이트웨이들이 함께 쓰는 공용 경계 키(`state/core/keys/boundary_shared_signing.json`, 키 ID `bnd-2026-12`)로 한다. 시각은 10초 단위로 내리고 유효기간은 120초로 모든 기관이 같다.
+- 반입 판정 4단계(D-SWP)는 처리 증거가 실제로 보낸 외부용 확인서·본문에 묶였는지 본다. 그다음 보관한 c_salt 와 내부 확인서로 커밋먼트를 다시 계산해 대조한다.
+
+현행 확인서(기관 키 서명·세션 연쇄, FR-CRT-09 의 O1 구성)를 노드에 보내려면 두 조건이 모두 필요하다. 하나는 서명된 실험 정책 `experiments.current_certificate`, 다른 하나는 `n2sf-experimenter` 역할이다. 그리고 경로 ③ 이어야 한다. 아니면 B-IDN 이다. 이렇게 보낸 요청은 판정 기록에 `experimental = true` 와 단계 메모로 남는다.
+
+공용 경계 키는 승인된 기관 수(익명 집합 N)만큼만 기관을 가린다. 클라이언트 익명 인증(Privacy Pass 등)은 범위 밖이다.
 
 경계 VM 배포 시 `S_STORE`를 호스트의 암호화된 볼륨에 지정한다. 로컬 실습의 기본 폴더는 평문이며 암호화 저장소 요건을 충족하려면 호스트 볼륨 설정이 필요하다.
 

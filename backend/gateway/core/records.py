@@ -3,7 +3,9 @@
 요청마다 판정 기록 v2(verdict_record.schema.json) 한 건을 경계 VM 저장소(감사 위치, compose 의 S_STORE)에
 JSON Lines 로 덧붙이고, 발급한 내부 확인서도 같은 곳에 둔다. 기록에는 요청 원문, 탐지된 값,
 사용자 sub·단말 ID·요청 ID 원값을 넣지 않는다(HMAC 참조값·해시·코드·등급·규칙 ID 만).
-읽기 API(core GET /v1/verdicts, /v1/verdicts/{request_ref})는 이 저장소를 읽기만 한다.
+외부용 확인서의 커밋먼트를 여는 c_salt(FR-CRT-05)는 내부 확인서 보관소의 별도 파일(commitment_salts.jsonl,
+{cert_hash, c_salt})에만 둔다. 판정 기록·읽기 API·텔레메트리에는 넣지 않는다.
+읽기 API(core GET /v1/verdicts, /v1/verdicts/{request_ref})는 판정 기록 파일만 읽는다.
 """
 from __future__ import annotations
 
@@ -12,10 +14,12 @@ import threading
 from collections import deque
 from pathlib import Path
 
+from backend.common.canonical import hash_obj
 from backend.common.schema import check as schema_check
 
 VERDICTS_FILE = "audit.jsonl"  # 이전 판과 같은 파일 이름(가이드의 감사 기록 확인 명령 호환)
 CERTIFICATES_FILE = "certificates.jsonl"
+COMMITMENT_SALTS_FILE = "commitment_salts.jsonl"
 MAX_LIST = 200
 
 
@@ -40,10 +44,12 @@ class VerdictStore:
             self._memory.append(record)
             self._append(VERDICTS_FILE, record)
 
-    def store_certificate(self, cert: dict) -> None:
+    def store_certificate(self, cert: dict, c_salt_hex: str | None = None) -> None:
         with self._lock:
             self._certs.append(cert)
             self._append(CERTIFICATES_FILE, cert)
+            if c_salt_hex is not None:
+                self._append(COMMITMENT_SALTS_FILE, {"cert_hash": hash_obj(cert), "c_salt": c_salt_hex})
 
     def _all(self) -> list[dict]:
         if self._dir is None:

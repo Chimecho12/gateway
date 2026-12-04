@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+from backend.common import xcert
 from backend.common.signing import SigningKey
 
 from .evidence import attach, build_evidence
@@ -99,6 +100,7 @@ class NodeRuntime:
 
     def handle(self, cert: object, salt: object, body: object) -> tuple[int, dict]:
         mode = self.mode
+        salt = xcert.carried_salt(cert, salt)  # 외부용 확인서는 salt 를 안에 담는다(FR-CRT-08)
         if mode == "tamper_body" and isinstance(body, dict):
             body = tamper(body)
         if cert is None and self.accept_uncertified and isinstance(body, dict):

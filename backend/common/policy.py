@@ -80,6 +80,11 @@ class PolicyBundle:
     def ohttp_only_allowed(self) -> bool:
         return bool(self.experiments.get("ohttp_only"))
 
+    @property
+    def current_certificate_allowed(self) -> bool:
+        """현행 확인서(FR-CRT-09 의 O1 구성) 실험 판인가. 실험자 역할과 함께여야 열린다(core 5단계)."""
+        return bool(self.experiments.get("current_certificate"))
+
 
 def finalize_source(source: dict, key_config_sha256: dict[str, str]) -> dict:
     """원본의 key_pins 에서 config_sha256 = "provision" 인 칸을 실제 키 설정 해시로 채운다."""

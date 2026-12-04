@@ -5,11 +5,14 @@
   1 증거 존재·형식                         D-EVI
   2 서명 키가 목적지 승인 목록에 있고 그 키로 검증됨  D-FNO
   3 모델 해시가 승인 모델 목록에 있음          D-DRF
-  4 xcert_hash·request_digest 가 보낸 것과 같음  D-SWP
+  4 xcert_hash·request_digest 가 보낸 것과 같고,  D-SWP
+    보낸 외부용 확인서의 cert_commitment 를 보관한 c_salt·내부 확인서로 다시 계산해 같음(FR-CRT-05)
   5 nonce 일치·미사용, 처리 시각이 확인서 시한 안  D-RPL
   6 response_digest 가 받은 응답과 같음        D-EVI(부록 6: 폐기된 D-RSP 는 D-EVI 로 대체)
 
-SentContext 는 목적지에 실제로 보낸 확인서에서 결속 필드를 읽는다.
+SentContext 는 목적지에 실제로 보낸 확인서에서 결속 필드를 읽는다. 외부용 확인서를 보냈으면 그 확인서의 cert_commitment 와
+열기 재료(c_salt, 서명된 내부 확인서)를 함께 들고, 4단계가 커밋먼트를 열어 내부 확인서의 nonce·본문 결속·목적지와 대조한다.
+열기 재료가 없거나 하나라도 다르면 D-SWP 다. c_salt 는 판정 기록에 남기지 않는다.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from backend.common import xcert
 from backend.common.binding import EVIDENCE_FIELD, certificate_hash, response_digest
 from backend.common.canonical import hash_obj
 from backend.common.policy import Destination
@@ -43,10 +47,30 @@ class SentContext:
     issued_at: int
     expires_at: int
     dest_id: str
+    cert_commitment: str | None = None  # 보낸 확인서가 외부용 확인서일 때만
+    c_salt_hex: str | None = field(default=None, repr=False)
+    internal_cert: dict | None = field(default=None, repr=False)
 
     @classmethod
-    def from_certificate(cls, cert: dict) -> "SentContext":
-        return cls(certificate_hash(cert), cert["body_digest"], cert["nonce"], int(cert["issued_at"]), int(cert["expires_at"]), cert["dest_id"])
+    def from_certificate(cls, cert: dict, issued=None) -> "SentContext":
+        """cert 는 실제로 보낸 확인서, issued 는 core 가 발급해 보관한 내부 확인서와 c_salt(IssuedCertificate)."""
+        return cls(certificate_hash(cert), cert["body_digest"], cert["nonce"], int(cert["issued_at"]), int(cert["expires_at"]), cert["dest_id"],
+                   cert.get("cert_commitment") if xcert.is_xcert(cert) else None,
+                   getattr(issued, "c_salt_hex", None), getattr(issued, "cert", None))
+
+    def commitment_opens(self) -> bool:
+        """커밋먼트 열기(FR-CRT-05). 외부용 확인서가 아니면(내부 노드·현행 확인서) 열 것이 없다."""
+        if self.cert_commitment is None:
+            return True
+        cert = self.internal_cert
+        if self.c_salt_hex is None or not isinstance(cert, dict):
+            return False
+        try:
+            opened = xcert.commitment(self.c_salt_hex, cert)
+        except (ValueError, TypeError):
+            return False
+        return (opened == self.cert_commitment and cert.get("nonce") == self.nonce and cert.get("body_digest") == self.body_digest
+                and cert.get("dest_id") == self.dest_id)
 
 
 class NonceLedger:
@@ -112,8 +136,8 @@ class ImportJudge:
         # 3 승인 모델
         if not destination.model_ok(evidence["model_id"], evidence["model_hash"]):
             return 3, evidence
-        # 4 보낸 확인서·본문과 묶임
-        if evidence["xcert_hash"] != sent.xcert_hash or evidence["request_digest"] != sent.body_digest:
+        # 4 보낸 확인서·본문과 묶임, 커밋먼트를 열어 내부 확인서와 대조
+        if evidence["xcert_hash"] != sent.xcert_hash or evidence["request_digest"] != sent.body_digest or not sent.commitment_opens():
             return 4, evidence
         # 5 nonce·시한
         processed = int(evidence["processed_at"])

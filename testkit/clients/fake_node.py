@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 
+from backend.common import xcert
 from backend.common.policy import Destination
 from backend.common.signing import SigningKey
 from backend.gateway.core.pipeline import SendResult
@@ -28,8 +29,9 @@ class FakeNode:
         self.calls: list[dict] = []
         self._last: dict | None = None
 
-    def respond(self, dest: Destination, cert: dict, salt: str, body: dict) -> tuple[int, dict]:
+    def respond(self, dest: Destination, cert: dict, salt: str | None, body: dict) -> tuple[int, dict]:
         w = self.world
+        salt = xcert.carried_salt(cert, salt)  # 외부용 확인서는 salt 를 안에 담는다
         precheck = w.node_ext if dest.dest_id == "ext-ai" else w.node_int
         result = precheck.check(cert, salt, body)
         if not result.ok and self.mode != "replay":

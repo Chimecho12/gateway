@@ -2,10 +2,12 @@
 
 역할 ext = 기관 밖 공개 등급 AI(OHTTP 캡슐을 열어 처리), 역할 int = 기관 내부 민감 등급 AI(가정).
 어느 쪽이든 추론 전에 확인서를 검증하고(사전 확인), 처리 뒤에는 처리 증거 v1 에 서명해 응답 본문에 넣는다.
+외부 노드는 공용 경계 공개키 링(boundary_shared_ring.json)만 받고 외부용 확인서 v2 만 처리한다(FR-CRT-06, 기관별 키는 N-SIG).
+확인서는 캡슐 안 BHTTP 요청 헤더 n2sf-certificate 하나로 오고 salt 는 그 안에 있다(FR-CRT-08).
 기동 때 서빙 모델 가중치 파일의 SHA-256 을 계산해 증거의 model_hash 로 쓴다(FR-NOD-04).
 경로 ②(OHTTP 단독) 실험은 N2SF_NODE_ACCEPT_UNCERTIFIED=1 일 때만 확인서 없는 요청을 처리한다(증거 없음).
 처리 흐름과 공격 훅(R01~R04)은 backend.node.runtime 에 있고, 훅은 /admin(루프백 전용)으로만 바꾼다.
-시험 관측 기록(출발 주소, Content-Type, 바이트, 본문 해시, 기관 식별 필드 유무)을 N2SF_OBS_DIR 에 남긴다.
+시험 관측 기록 v2(출발 주소, Content-Type, 바이트, 본문 해시, 기관 식별 필드 이름: 관측 기준 2판과 비교용 1판)를 N2SF_OBS_DIR 에 남긴다.
 """
 from __future__ import annotations
 
@@ -16,8 +18,9 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from backend.common import xcert
 from backend.common.grade import Grade
-from backend.common.observation import BANNER, ObservationLog, inst_fields, record
+from backend.common.observation import BANNER, ObservationLog, inst_fields, inst_fields_prev, record
 from backend.node.precheck import NodePrecheck
 from backend.node.runtime import NodeRuntime
 from backend.ohttp import bhttp
@@ -38,8 +41,8 @@ def parts() -> dict:
         role_ext = config.NODE_ROLE == "ext"
         key = load_signing_key(config.STATE_DIR / "evidence_signing.json")
         dest_id = config.EXT_DEST if role_ext else config.INT_DEST
-        ring_file = "boundary_ring.json" if role_ext else "inst_cert_ring.json"
-        precheck = NodePrecheck(dest_id, Grade.O if role_ext else Grade.S, load_ring(config.STATE_DIR / ring_file))
+        ring_file = config.SHARED_BOUNDARY_RING_FILE if role_ext else "inst_cert_ring.json"
+        precheck = NodePrecheck(dest_id, Grade.O if role_ext else Grade.S, load_ring(config.STATE_DIR / ring_file), external=role_ext)
         _parts["dest_id"] = dest_id
         _parts["runtime"] = NodeRuntime(key=key, precheck=precheck, engine=model.primary(), swap_engine=model.swapped,
                                         accept_uncertified=config.NODE_ACCEPT_UNCERTIFIED)
@@ -101,6 +104,7 @@ def _observe(request: Request, endpoint: str, path: str, data: bytes, cert: obje
     observations.append(record(
         observer="node", observer_id=OBSERVER_ID, endpoint=endpoint, path=path, src_addr=request.client.host if request.client else None,
         content_type=request.headers.get("content-type"), data=data, plaintext_visible=True, fields=inst_fields(cert, headers),
+        fields_prev=inst_fields_prev(cert, headers),
     ))
 
 
@@ -126,10 +130,10 @@ async def gateway(request: Request):
     try:
         inner, ctx = open_request(key_id, sk, data)
         req = bhttp.decode_request(inner)
-        cert_header = req.header("n2sf-certificate")
-        cert = json.loads(base64.b64decode(cert_header)) if cert_header else None
+        cert_header = req.header(xcert.HEADER)
+        cert = xcert.decode_header(cert_header) if cert_header else None
         body = json.loads(req.content.decode("utf-8"))
-        salt = req.header("n2sf-salt")
+        salt = req.header(xcert.LEGACY_SALT_HEADER)  # 현행 확인서(O1 실험)만. 외부 노드는 외부용 확인서만 받으므로 N-SIG
     except (OhttpError, bhttp.BhttpError, ValueError):
         _observe(request, "/gateway", "ohttp", data, None, [])
         return Response(content=b"T-REQ", status_code=400)

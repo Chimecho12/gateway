@@ -1,6 +1,7 @@
 // 시험 관측 탭(FR-PTH-10, IF-UI-04, NFR-USE-03 의 둘째·셋째 가시화). 실험자 전용 자원이며 배너를 항상 붙인다.
 // 릴레이와 노드가 본 것을 나란히 보이고, 릴레이 관측 바이트 수를 경로별로 비교하고, 경로를 바꾸면 같은 공격의 판정이 어떻게 바뀌는지 보인다.
-// 2×2 결과판은 발표 전 축소판(AT01 H 대 O0, N = 2)과 AN01 만 채우고 O1·O2 는 '12/7 뒤'다.
+// 2×2 결과판은 발표 전 축소판(AT01 H 대 O0, N = 2)과 경로 ③ 의 확인서 구성 O1(현행 확인서) 대 O2(외부용 확인서)를 채운다.
+// O01 표는 관측 기준 2판으로 판정하고, 같은 기록을 1판으로 센 값을 '이전 기준' 열에 나란히 보인다.
 import type { ReactNode } from "react";
 import { useToken } from "../../../shared/auth";
 import { LaterBanner, ObservationBanner } from "../../../shared/components/Banner";
@@ -151,7 +152,20 @@ function O01Table({ paths }: { paths: O01Path[] }) {
         { key: "n", header: "노드", render: (p) => `${p.node.records}건, 기관 식별 필드 있음 ${p.node.inst_fields_present}건` },
         { key: "e", header: "기대", render: (p) => <span className="small">{p.expect}</span> },
         { key: "o", header: "관측", render: (p) => <span className="small">{p.observed}</span> },
-        { key: "v", header: "판정", render: (p) => <Judge v={p.verdict} /> },
+        { key: "v", header: "판정(2판)", render: (p) => <Judge v={p.verdict} /> },
+        {
+          key: "pv",
+          header: "이전 기준(1판)",
+          render: (p) =>
+            p.previous ? (
+              <span className="small" data-previous={p.path}>
+                {p.path === "plain" ? null : `${p.node.inst_fields_prev_present ?? 0}건(${(p.node.inst_fields_prev ?? []).join(", ") || "없음"}) `}
+                <Judge v={p.previous.verdict} />
+              </span>
+            ) : (
+              <span className="small muted">-</span>
+            ),
+        },
         { key: "x", header: "비고", render: (p) => <span className="small muted">{p.note ?? ""}</span> },
       ]}
     />
@@ -176,6 +190,11 @@ function Cell({ r, name }: { r: WilsonResult | undefined; name: string }) {
         95% 신뢰구간 [{r.ci_low.toFixed(2)}, {r.ci_high.toFixed(2)}] · n = {r.n} · 우연 수준 1/N = {r.chance.toFixed(2)}
       </div>
       <div className="small muted">기대: {r.expect}</div>
+      {r.inst_fields_seen_prev ? (
+        <div className="small muted">
+          노드가 본 기관 식별 필드 {r.inst_fields_seen?.length ?? 0}종(이전 기준 {r.inst_fields_seen_prev.length}종) · 노드 사전 확인 {r.node_accepted ?? "-"}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -196,9 +215,11 @@ function Board({ e }: { e: NonNullable<ExperimentsView["results"]["fr_tst_05"]> 
         <Cell r={c.O2} name="O2" />
       </div>
       <p className="small muted">
-        귀속 정확도 a 는 노드 운영자가 노드에서 보이는 것(출발 주소, 캡슐 안 헤더, 확인서 필드, 중립 내용)만으로 요청을 보낸 기관을 맞힌 비율이다. 기관 {e.institutions}곳, 기관당 시험{" "}
-        {e.per_institution}건, 시드 {e.seed}. 판정 기준은 {e.fixed_at} 에 측정 전에 고정했다(docs/observation/criteria.md).
+        귀속 정확도 a 는 노드 운영자가 노드에서 보이는 것(출발 주소, 캡슐 안 헤더, 확인서 필드 값, 중립 내용)만으로 요청을 보낸 기관을 맞힌 비율이다. 기관 {e.institutions}곳, 기관당 시험{" "}
+        {e.per_institution}건, 시드 {e.seed}. 판정 기준은 {e.fixed_at} 에 측정 전에 고정했다(docs/observation/criteria.md{e.criteria_edition ? ` ${e.criteria_edition}판` : ""}).
+        {e.shared_boundary_kids ? ` O1·O2 의 기관들은 같은 공용 경계 키(${e.shared_boundary_kids.join(", ")})·같은 릴레이·같은 OHTTP 키 설정을 썼다.` : null}
       </p>
+      <p className="small muted">{CLAIMS.anonymitySet}</p>
     </>
   );
 }
@@ -270,7 +291,7 @@ export function ObservationPage() {
             </div>
           </div>
           <div className="card">
-            <h2>2×2 결과판(AT01 축소판)</h2>
+            <h2>2×2 결과판(AT01 축소판, O1 대 O2)</h2>
             {ex?.fr_tst_05 ? <Board e={ex.fr_tst_05} /> : <p className="muted small">아직 없음</p>}
           </div>
           <div className="card" data-testid="path-switch">
@@ -293,7 +314,7 @@ export function ObservationPage() {
             )}
             <p className="small muted">{CLAIMS.ohttpEnd}</p>
           </div>
-          <LaterBanner what="O1·O2 칸, AT02·AT03·LK01, AN02~AN05, 귀속 혼동 행렬은 발표 뒤에 채운다." />
+          <LaterBanner what="AT02·AT03·LK01, AN02~AN05, 귀속 혼동 행렬은 발표 뒤에 채운다." />
         </>
       )}
     </>

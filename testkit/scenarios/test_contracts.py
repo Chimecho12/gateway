@@ -50,9 +50,9 @@ WEIGHTS = ROOT / "lab" / "models" / "mock-llm-1.weights.json"
 def test_ct01_schema_versions_are_published():
     v = versions()
     assert v["dlp_request"] == "1.1" and v["dlp_response"] == "1.1"
-    assert v["internal_certificate"] == "3" and v["external_certificate"] == "1"
+    assert v["internal_certificate"] == "3" and v["external_certificate"] == "2"
     assert v["node_evidence"] == "1" and v["telemetry_event"] == "1"
-    assert v["policy_bundle"] == "1" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "2"
+    assert v["policy_bundle"] == "2" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "2"
 
 
 def test_ct02_code_dictionary_fills_only_confirmed_controls():
@@ -189,7 +189,7 @@ def _private_ids(directory: Path) -> set[str]:
 
 
 def test_ks01_each_service_directory_holds_only_its_own_keys(state):
-    assert _private_ids(state / "core") == {"INST-CERT-01", "BOUNDARY-01"}
+    assert _private_ids(state / "core") == {"INST-CERT-01", config.SHARED_BOUNDARY_KID}
     assert (state / "core" / "keys" / "hmac_key.json").exists()
     assert _private_ids(state / "dlp") == set() and not (state / "dlp" / "keys" / "hmac_key.json").exists()
     assert _private_ids(state / "egress") == set()
@@ -200,7 +200,11 @@ def test_ks01_each_service_directory_holds_only_its_own_keys(state):
     assert _private_ids(state / "admin") == {"POL-ADMIN-01"}
     master = read_json(state / "core" / "keys" / "hmac_key.json")["key"]
     assert master not in json.dumps(read_json(state / "dlp" / "keys" / "dlp_hmac.json"))
-    assert [r["key_id"] for r in read_json(state / "node" / "boundary_ring.json")] == ["BOUNDARY-01"]
+    assert [r["key_id"] for r in read_json(state / "node" / config.SHARED_BOUNDARY_RING_FILE)] == [config.SHARED_BOUNDARY_KID]
+    assert [r["key_id"] for r in read_json(state / "egress" / "rings" / config.SHARED_BOUNDARY_RING_FILE)] == [config.SHARED_BOUNDARY_KID]
+    assert not (state / "node" / "inst_cert_ring.json").exists()  # 외부 노드는 기관 확인서 공개키를 받지 않는다
+    for area in ("node", "node_int", "relay", "terminal", "egress", "pathmon", "control"):
+        assert config.SHARED_BOUNDARY_KID not in _private_ids(state / area)  # 공용 경계 비밀키는 core 에만
     assert [r["key_id"] for r in read_json(state / "node_int" / "inst_cert_ring.json")] == ["INST-CERT-01"]
 
 
@@ -219,9 +223,9 @@ def test_ks01_approved_model_hash_matches_mock_weights_file(state):
 
 
 def _node_sender(state: Path):
-    ring = load_ring(state / "node" / "boundary_ring.json")
+    ring = load_ring(state / "node" / config.SHARED_BOUNDARY_RING_FILE)
     internal_ring = load_ring(state / "node_int" / "inst_cert_ring.json")
-    nodes = {"ext-ai": (NodePrecheck("ext-ai", Grade.O, ring), load_signing_key(state / "node" / "evidence_signing.json")),
+    nodes = {"ext-ai": (NodePrecheck("ext-ai", Grade.O, ring, external=True), load_signing_key(state / "node" / "evidence_signing.json")),
              "int-ai": (NodePrecheck("int-ai", Grade.S, internal_ring), load_signing_key(state / "node_int" / "evidence_signing.json"))}
 
     async def send(dest, envelope, path_mode):
@@ -231,6 +235,8 @@ def _node_sender(state: Path):
         assert not schema_errors(schema, cert)
         if dest.via_ohttp:
             assert not {"request_ref", "terminal_ref", "user_ref", "session", "registry_snapshot", "catalog_hash", "policy_version"} & cert.keys()
+            assert salt is None and envelope["certificate_profile"] == "external" and cert["boundary_kid"] == config.SHARED_BOUNDARY_KID
+            salt = cert["salt"]  # 외부용 확인서는 salt 를 안에 담는다(FR-CRT-08)
         assert body_digest(salt, body) == cert["body_digest"]
         if not precheck.check(cert, salt, body).ok:
             return SendResult(403, {"error": {"code": "N-SIG"}})

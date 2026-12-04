@@ -4,7 +4,7 @@
 
 | 파일 | 내용 |
 |---|---|
-| `precheck.py` | 사전 확인(확인서 서명·목적지·만료·재사용) |
+| `precheck.py` | 사전 확인. 외부 노드는 외부용 확인서 v2 만 받는다: 공용 경계 공개키 링으로 `boundary_sig` 검증(기관별 키·기관 확인서 키·금지 필드는 N-SIG), 목적지 N-DST, 등급 상한 N-GRD, 시한 N-EXP, nonce N-RPL, 확인서 안 salt 로 본문 결속 N-DIG. 내부 노드는 기관 확인서 키로 서명한 내부 확인서 |
 | `evidence.py` | 처리 증거 v1(`backend/common/schemas/node_evidence.schema.json`) |
 | `runtime.py` | 노드 처리 흐름과 공격 훅: `model_swap`(R01), `stale_replay`(R02), `replay_verbatim`(R02 변형), `foreign_key`(R03), `skip_precheck`(R04), `swap_response`(C07), `no_evidence`, `tamper_body`(경로 비교) |
 | `weights.py` | 모델 파일 해시 |
@@ -15,12 +15,12 @@
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| POST | `/gateway` | OHTTP 게이트웨이(`message/ohttp-req` → `message/ohttp-res`). 캡슐 안 BHTTP 요청의 확인서 헤더로 사전 확인 |
+| POST | `/gateway` | OHTTP 게이트웨이(`message/ohttp-req` → `message/ohttp-res`). 캡슐 안 BHTTP 요청 헤더 `n2sf-certificate`(외부용 확인서, salt 포함)로 사전 확인. 외부 노드의 키 링은 `boundary_shared_ring.json`(공용 경계 공개키)뿐이다 |
 | POST | `/plain` | 평문 경로(① 비교용, 내부 AI) |
 | GET | `/healthz` | 역할, 목적지, 노드 키 ID, 모델 ID·해시 |
 | GET·POST | `/admin/state`, `/admin/mode/{mode}`, `/admin/uncertified/{on,off}`, `/admin/observed`, `/admin/clear` | 실험자 콘솔(`lab/tools/ctl`) 전용, 루프백에서만(FR-OPS-06) |
 
-시험 관측 기록 v1(출발 주소, Content-Type, 바이트, 본문 해시, 기관 식별 필드 '이름')은 `N2SF_OBS_DIR` 에 남는다. 실제 운영에서는 볼 수 없는 실험자 자료이며, 호스트 수집기가 control 에 올린다.
+시험 관측 기록 v2(출발 주소, Content-Type, 바이트, 본문 해시, 기관 식별 필드 '이름': 관측 기준 2판 `inst_fields` 와 비교용 1판 `inst_fields_prev`)는 `N2SF_OBS_DIR` 에 남는다. 실제 운영에서는 볼 수 없는 실험자 자료이며, 호스트 수집기가 control 에 올린다.
 
 ## 실행
 

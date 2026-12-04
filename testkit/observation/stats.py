@@ -19,9 +19,11 @@ def wilson(correct: int, n: int, z: float = Z95) -> tuple[float, float]:
 
 
 def judge(kind: str, accuracy: float, low: float, high: float, chance: float, near_one: float) -> str:
-    """near_one: 하한이 우연 수준보다 크고 a 가 near_one 이상. at_chance: 구간이 우연 수준을 포함."""
+    """near_one: 하한이 우연 수준보다 크고 a 가 near_one 이상. above_chance: 하한이 우연 수준보다 큼. at_chance: 구간이 우연 수준을 포함."""
     if kind == "near_one":
         return "met" if low > chance and accuracy >= near_one else "not_met"
+    if kind == "above_chance":
+        return "met" if low > chance else "not_met"
     if kind == "at_chance":
         return "met" if low <= chance <= high else "not_met"
     raise ValueError(f"모르는 판정 종류: {kind}")

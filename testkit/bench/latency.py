@@ -66,12 +66,13 @@ def main() -> None:
         d = world.pipeline.evaluate(body)
         gateway.append((time.perf_counter() - t) * 1000)
         resp = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "모의 응답"}}], "model": MOCK_MODEL_ID}
-        ev = build_evidence(world.node_keys["NODE-EXT-01"], cert=d.certificate.cert, salt_hex=d.certificate.salt_hex, body=d.outbound_body, response=resp,
+        x = world.pipeline.core.issuer.for_external_node(d.certificate)  # 경로 ③ 기본: 외부용 확인서 v2(커밋먼트 열기 포함)
+        ev = build_evidence(world.node_keys["NODE-EXT-01"], cert=x, salt_hex=x["salt"], body=d.outbound_body, response=resp,
                             model_id=MOCK_MODEL_ID, model_hash=MOCK_MODEL_HASH, clock=lambda: world.clock[0])
-        r = world.pipeline.core.importer.judge(SentContext.from_certificate(d.certificate.cert), dest, attach(resp, ev))
+        r = world.pipeline.core.importer.judge(SentContext.from_certificate(x, d.certificate), dest, attach(resp, ev))
         assert r.ok
         samples.append(r.latency_ms)
-    print("NFR-PER-04 반입 판정(6단계 대조)")
+    print("NFR-PER-04 반입 판정(6단계 대조, D-SWP 의 커밋먼트 열기 포함)")
     print(f"  {summary(samples)}")
     print("참고: core 1~5단계(토큰 검증·형식·라벨·dlp 판정·확인서 발급, 같은 프로세스)")
     print(f"  {summary(gateway)}")

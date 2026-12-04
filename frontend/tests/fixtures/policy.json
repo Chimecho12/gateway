@@ -26,7 +26,8 @@
     "unencapsulated_response": "discard"
   },
   "experiments": {
-    "ohttp_only": false
+    "ohttp_only": false,
+    "current_certificate": false
   },
   "auto_rules": {
     "suspend_on": [

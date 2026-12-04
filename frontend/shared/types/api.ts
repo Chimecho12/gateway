@@ -219,7 +219,7 @@ export interface ApprovalsView {
 }
 
 export interface ObservationRecord {
-  obs_version: "1";
+  obs_version: "2";
   ts: number;
   observer: "relay" | "node";
   observer_id: string;
@@ -231,7 +231,10 @@ export interface ObservationRecord {
   body_sha256: string;
   plaintext_visible: boolean;
   inst_fields_present: boolean;
+  /** 관측 기준 2판의 기관 식별 필드 이름 */
   inst_fields: string[];
+  /** 같은 요청을 관측 기준 1판으로 센 이름(이전 기준, 비교용) */
+  inst_fields_prev: string[];
 }
 
 /** GET /v1/observations(control, 실험자 전용 자원) */
@@ -257,6 +260,12 @@ export interface WilsonResult {
   expect: string;
   criterion: string;
   verdict: Judgement;
+  /** 노드가 본 기관 식별 필드(관측 기준 2판) */
+  inst_fields_seen?: string[];
+  /** 같은 것을 관측 기준 1판으로 센 이름(O1·O2) */
+  inst_fields_seen_prev?: string[];
+  /** 노드 사전 확인 통과 건수(O1·O2, "통과/보냄") */
+  node_accepted?: string;
 }
 
 export interface O01Path {
@@ -264,11 +273,19 @@ export interface O01Path {
   label: string;
   policy_version: string | null;
   relay: { records: number; plaintext_visible: number; content_types: string[]; bytes: number[] };
-  node: { records: number; inst_fields_present: number; inst_fields: string[] };
+  node: {
+    records: number;
+    inst_fields_present: number;
+    inst_fields: string[];
+    inst_fields_prev_present?: number;
+    inst_fields_prev?: string[];
+  };
   expect: string;
   observed: string;
   verdict: Judgement;
   note: string | null;
+  /** 같은 기록을 관측 기준 1판으로 센 판정(판정에는 쓰지 않는다) */
+  previous?: { edition: number; fixed_at: string; verdict: Judgement };
 }
 
 export interface O01PlusRow {
@@ -294,14 +311,17 @@ export interface ExperimentsView {
   banner: string;
   resource: "test-experiments";
   results: {
-    o01?: { generated_at: number; paths: O01Path[] };
+    o01?: { generated_at: number; fixed_at?: string; criteria_edition?: number; previous_fixed_at?: string; paths: O01Path[] };
     o01plus?: { generated_at: number; candidates: number; samples: number; rows: O01PlusRow[] };
     fr_tst_05?: {
       generated_at: number;
       fixed_at: string;
+      criteria_edition?: number;
       seed: number;
       institutions: number;
       per_institution: number;
+      /** O1·O2 의 기관들이 함께 쓴 공용 경계 키 ID(모두 같아야 한다) */
+      shared_boundary_kids?: string[];
       configs: Partial<Record<"H" | "O0" | "O1" | "O2" | "AN01", WilsonResult>>;
       later: string[];
     };

@@ -19,7 +19,7 @@ export function ObservationBanner({ serverText }: { serverText?: string | null }
 
 export interface ExperimentState {
   transport_mode?: string | null;
-  experiments?: { ohttp_only?: boolean } | null;
+  experiments?: { ohttp_only?: boolean; current_certificate?: boolean } | null;
   experimental?: boolean;
   path_mode?: string | null;
 }
@@ -28,8 +28,10 @@ export interface ExperimentState {
 export function experimentReasons(s: ExperimentState): string[] {
   const out: string[] = [];
   if (s.experiments?.ohttp_only) out.push("경로 ②(OHTTP 단독) 실험 판: 확인서·처리 증거 대조를 끈다");
+  if (s.experiments?.current_certificate)
+    out.push("현행 확인서(O1) 실험 판: 실험자 요청은 경로 ③ 노드에 기관 키 서명·세션 연쇄가 든 현행 확인서를 보낸다(기본은 외부용 확인서)");
   if (s.transport_mode === "plain_allowed") out.push("평문 허용(경로 ① 비교 실험용, transport.mode = plain_allowed)");
-  if (s.experimental) out.push("이 요청은 실험 정책으로 단계를 끈 요청이다(experimental = true)");
+  if (s.experimental) out.push("이 요청은 실험 정책으로 나간 요청이다(experimental = true, 사유는 단계 메모)");
   if (s.path_mode === "plain") out.push("이 요청은 경로 ① 평문 중계로 나갔다(중계자가 내용을 읽을 수 있음)");
   return out;
 }

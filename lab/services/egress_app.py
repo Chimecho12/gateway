@@ -2,10 +2,12 @@
 
 core 가 넘긴 봉투만 다룬다. 등록부·기준집·서명 키에는 접근하지 못한다.
 경로(FR-ENC-09)
-  ohttp       ③ OHTTP + 게이트웨이(기본): 확인서를 캡슐 안 헤더에 넣어 OHTTP 로 봉인해 릴레이로 보낸다
+  ohttp       ③ OHTTP + 게이트웨이(기본): 외부용 확인서를 캡슐 안 헤더 n2sf-certificate 하나에 넣어 OHTTP 로 봉인해 릴레이로 보낸다
   ohttp-only  ② OHTTP 단독(실험 정책): 확인서 없이 봉인해 보낸다(core 가 실험 정책을 확인한 뒤에만 온다)
   plain       ① 평문 중계(비교용): 봉투를 그대로 릴레이로 보낸다(정책 transport.mode = plain_allowed 일 때만)
 보내기 직전에 TransportGuard(backend/gateway/egress/guard)를 부르고, 코드가 나오거나 검사가 실패하면 보내지 않는다.
+식별 위생 검사(idn, B-IDN)는 N2SF_GUARD_CHECKS 와 무관하게 늘 부른다: 캡슐 안 헤더 허용 목록, 외부용 확인서 스키마,
+FR-CRT-04 금지 필드, 공용 경계 공개키 링(rings/boundary_shared_ring.json)으로 boundary_sig 검증.
 정책 묶음은 N2SF_POLICY_LIVE_DIR 의 서명된 판을 수정 시각으로 다시 읽는다(서명이 틀리면 이전 판 유지).
 릴레이 응답은 backend.common.http 로 읽는다(압축 응답 거부, 크기 상한, 시간 제한).
 단계 이벤트(egress_sent, egress_failed)를 pathmon 으로 보낸다(없으면 버린다).
@@ -27,9 +29,8 @@ from backend.common.binding import bytes_bucket
 from backend.common.canonical import canonical_json, hmac_hex, sha256_hex
 from backend.common.policy import PolicyBundle, load_bundle
 from backend.common.policy_live import BUNDLE_FILE, BundleWatcher
-from backend.common.schema import errors as schema_errors
-from backend.common.signing import verify_object
-from backend.gateway.egress.guard import TransportGuard, from_env, guarded_check
+from backend.common import xcert
+from backend.gateway.egress.guard import CompositeGuard, IdentityHygieneCheck, TransportGuard, from_env, guarded_check
 from backend.ohttp import bhttp
 from backend.ohttp.capsule import MEDIA_REQUEST, MEDIA_RESPONSE, OhttpError, seal_request
 from lab import config
@@ -39,6 +40,7 @@ from lab.store import load_ring, read_json
 app = FastAPI(title="gateway-egress")
 _parts: dict = {}
 guard: TransportGuard = from_env()
+identity_guard: TransportGuard = CompositeGuard([IdentityHygieneCheck()])  # 설정으로 끌 수 없다
 RELAY_ID = "relay-lab-1"
 
 
@@ -51,7 +53,7 @@ def parts() -> dict:
         bundle = load_bundle(read_json(config.STATE_DIR / "policy" / "policy_bundle.json"), ring)
         live = Path(config.POLICY_LIVE_DIR) / BUNDLE_FILE if config.POLICY_LIVE_DIR else None
         _parts["watch"] = BundleWatcher(live, ring, bundle)
-        _parts["boundary_ring"] = load_ring(config.STATE_DIR / "rings" / "boundary.json")
+        _parts["boundary_ring"] = load_ring(config.STATE_DIR / "rings" / config.SHARED_BOUNDARY_RING_FILE)
         _parts["core_key"] = load_egress_key(config.STATE_DIR)
         _parts["telemetry"] = build_telemetry(config.STATE_DIR, "egress")
     return _parts
@@ -67,6 +69,7 @@ class Envelope(BaseModel):
     body: dict
     transport: str = "ohttp"
     dest_id: str | None = None
+    certificate_profile: str = xcert.DEFAULT_PROFILE
     request_ref: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
 
@@ -116,21 +119,19 @@ async def send(env: Envelope, signature: str = Header(default="", alias=config.E
 
 async def _send(env: Envelope, pol: PolicyBundle) -> dict:
     p = parts()
-    if env.transport not in ("plain", "ohttp-only", "ohttp") or (env.transport != "ohttp-only" and (env.certificate is None or env.salt is None)):
+    if env.transport not in ("plain", "ohttp-only", "ohttp") or (env.transport != "ohttp-only" and env.certificate is None):
         return _result(0, None, "T-REQ", "error")
-    header_names = ["content-type"]
-    if env.certificate is not None and env.transport == "ohttp":
-        header_names.extend(("n2sf-certificate", "n2sf-salt"))
+    header_names = xcert.header_names(env.certificate, env.salt) if env.transport == "ohttp" else ["content-type"]
     ctx = {"dest_id": env.dest_id, "transport": env.transport, "relay_id": RELAY_ID, "key_id": config.OHTTP_KEY_ID,
-           "headers": header_names, "experiments": dict(pol.experiments)}
+           "headers": header_names, "experiments": dict(pol.experiments), "certificate": env.certificate,
+           "certificate_profile": env.certificate_profile, "salt_outside": env.salt is not None, "boundary_ring": p.get("boundary_ring")}
     code = await guarded_check(guard, ctx, p["key_config_sha256"], dict(pol.transport))
+    if code is None and "idn" not in (getattr(guard, "names", None) or []):
+        code = await guarded_check(identity_guard, ctx, p["key_config_sha256"], dict(pol.transport))
     if code is not None:
         return _result(0, None, code, "none")
-    if env.transport == "ohttp-only":
-        if env.certificate is not None or env.salt is not None:
-            return _result(0, None, "T-REQ", "error")
-    elif schema_errors("external_certificate", env.certificate) or not verify_object(p["boundary_ring"], env.certificate):
-        return _result(0, None, "B-IDN", "none")
+    if env.transport == "ohttp-only" and (env.certificate is not None or env.salt is not None):
+        return _result(0, None, "T-REQ", "error")
     try:
         async with httpx.AsyncClient(timeout=config.HTTP_TIMEOUT) as client:
             if env.transport == "plain":
@@ -139,9 +140,7 @@ async def _send(env: Envelope, pol: PolicyBundle) -> dict:
                     return _result(0, None, "T-NET", "error")
                 return _result(r.status_code, r.json(), None, "json")
 
-            headers = [("content-type", "application/json")]
-            if env.certificate is not None:
-                headers += [("n2sf-certificate", base64.b64encode(canonical_json(env.certificate)).decode("ascii")), ("n2sf-salt", env.salt or "")]
+            headers = xcert.capsule_headers(env.certificate, env.salt)
             inner = bhttp.Request("POST", "https", "node.n2sf.lab", "/v1/chat/completions", headers, canonical_json(env.body))
             capsule, octx = seal_request(p["key_config"], bhttp.encode_request(inner))
             r = await safe_http.arequest(client, "POST", f"{config.RELAY_URL}/relay", content=capsule, headers={"content-type": MEDIA_REQUEST})

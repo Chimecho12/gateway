@@ -4,8 +4,10 @@ egress 가 보내기 직전에 check 를 부른다. 결과가 None(PASS)이면 �
 모듈 오류·시간 초과·이상한 반환값이면 보내지 않는다(guarded_check 가 B-ERR 로 바꾼다, 실패 시 차단).
 
   check(ctx, key_config_sha256, policy) -> None | "B-PTH" | "B-KEY" | "B-IDN"
-    ctx: {"dest_id", "transport"("plain"|"ohttp-only"|"ohttp"), "relay_id", "key_id", "headers": [이름...],
-          "experiments"?: 정책 묶음 experiments 칸}
+    ctx: {"dest_id", "transport"("plain"|"ohttp-only"|"ohttp"), "relay_id", "key_id", "headers": [캡슐 안 헤더 이름...],
+          "experiments"?: 정책 묶음 experiments 칸,
+          "certificate"?: 노드로 보낼 확인서, "certificate_profile"?: external|current, "salt_outside"?: 확인서 밖 salt 유무,
+          "boundary_ring"?: 공용 경계 공개키 링(KeyRing)}
     key_config_sha256: 송신부가 가진 OHTTP 키 설정의 SHA-256(없으면 None)
     policy: 정책 묶음 transport 칸(dict)
 
@@ -13,8 +15,12 @@ egress 가 보내기 직전에 check 를 부른다. 결과가 None(PASS)이면 �
   path  PlaintextDowngradeCheck  B-PTH  transport.mode = ohttp_required 인데 평문(PC01),
                                         실험 정책 없이 OHTTP 단독, 승인 목록 밖 릴레이, 알 수 없는 경로
   key   KeyPinCheck              B-KEY  12/7 뒤 본구현 자리. 정책 key_pins 와 키 설정 해시·key_id 대조
-  idn   IdentityHygieneCheck     B-IDN  12/7 뒤 본구현 자리. 캡슐 안 헤더에 기관 식별 이름이 있으면 막음
-기본으로 켜는 검사는 path 하나다. N2SF_GUARD_CHECKS=path,key,idn 으로 늘린다.
+  idn   IdentityHygieneCheck     B-IDN  캡슐 안 헤더 허용 목록(content-type, n2sf-certificate)과 외부용 확인서 검사(FR-CRT-03~08):
+                                        허용 목록 밖 헤더, FR-CRT-04 금지 필드, 외부용 스키마·시각 양자화 위반, 공용 경계 링 밖 키
+                                        (기관별 키·기관 확인서 키) 서명, 확인서 밖 salt. 현행 확인서(O1)는 서명된 실험 정책
+                                        experiments.current_certificate 이고 경로 ③ 일 때만 n2sf-salt 헤더와 내부 확인서 스키마를 허용
+N2SF_GUARD_CHECKS 의 기본은 path 다(key 는 12/7 뒤 본구현 자리). idn 은 설정과 무관하게 egress 가 늘 실행한다
+(lab/services/egress_app.py, 설정에 없으면 path 등 다음에 따로 부른다).
 평문 허용은 정책 묶음 transport.mode = plain_allowed(실험 정책)일 때만이며, core 가 판정 기록 단계 메모에 남긴다.
 """
 from __future__ import annotations
@@ -22,6 +28,9 @@ from __future__ import annotations
 import asyncio
 import os
 from typing import Protocol
+
+from backend.common import xcert
+from backend.common.schema import errors as schema_errors
 
 CODES = ("B-PTH", "B-KEY", "B-IDN")
 TRANSPORTS = ("plain", "ohttp-only", "ohttp")
@@ -73,11 +82,30 @@ class KeyPinCheck:
 
 
 class IdentityHygieneCheck:
+    """캡슐 안 식별 위생(부록 9 조건 C3, FR-ENC-10, FR-CRT-03~08). 허용 목록 방식이며 모르는 것은 보내지 않는다."""
+
     name = "idn"
+    ALLOWED_HEADERS = ("content-type", xcert.HEADER)
 
     def check(self, ctx: dict, key_config_sha256: str | None, policy: dict) -> str | None:
-        names = {str(h).lower() for h in ctx.get("headers", [])}
-        return "B-IDN" if names & set(IDENTIFYING_HEADERS) else None
+        names = [str(h).lower() for h in ctx.get("headers", [])]
+        profile = ctx.get("certificate_profile", xcert.DEFAULT_PROFILE)
+        experiments = ctx.get("experiments") if isinstance(ctx.get("experiments"), dict) else {}
+        current_ok = profile == "current" and experiments.get("current_certificate") is True and ctx.get("transport") == "ohttp"
+        allowed = set(self.ALLOWED_HEADERS) | ({xcert.LEGACY_SALT_HEADER} if current_ok else set())
+        if any(n not in allowed for n in names):
+            return "B-IDN"  # 식별 헤더(IDENTIFYING_HEADERS)를 포함해 허용 목록 밖은 모두
+        cert = ctx.get("certificate")
+        if cert is None:
+            return None  # 확인서 없는 경로 ②(실험 정책은 path 검사와 core 가 확인)
+        if profile == "current":
+            return None if current_ok and not schema_errors("internal_certificate", cert) else "B-IDN"
+        if profile != xcert.DEFAULT_PROFILE or ctx.get("salt_outside"):
+            return "B-IDN"
+        ring = ctx.get("boundary_ring")
+        if ring is None or xcert.problem(cert, ring) is not None:
+            return "B-IDN"
+        return None
 
 
 CHECKS = {"path": PlaintextDowngradeCheck, "key": KeyPinCheck, "idn": IdentityHygieneCheck}

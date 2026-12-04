@@ -43,4 +43,9 @@ EXT_MODEL, INT_MODEL = "ext-ai", "int-ai"
 EXT_DEST, INT_DEST = "ext-ai", "int-ai"
 EXT_NODE_KEY_ID, INT_NODE_KEY_ID = "NODE-EXT-01", "NODE-INT-01"
 OHTTP_KEY_ID = 1
+# 공용 경계 키(FR-CRT-06): 승인된 기관 게이트웨이들이 같은 키·같은 키 ID 로 외부용 확인서에 서명한다.
+# 비밀키는 각 기관 core 상태 폴더에만, 공개키 링은 egress 와 외부 노드에만 둔다(provision).
+SHARED_BOUNDARY_KID = "bnd-2026-12"
+SHARED_BOUNDARY_KEY_FILE = "boundary_shared_signing.json"  # core/keys/
+SHARED_BOUNDARY_RING_FILE = "boundary_shared_ring.json"  # egress/rings/, node/
 EGRESS_SIGNATURE_HEADER = "x-n2sf-envelope-signature"

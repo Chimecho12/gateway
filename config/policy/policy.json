@@ -1,5 +1,5 @@
 {
-  "bundle_version": "1",
+  "bundle_version": "2",
   "policy_version": "p-2026-12-04-lab-1",
   "scope_version": "s-2026-12-04-test",
   "description": "실습 정책 묶음 원본. 기본 경로는 OHTTP 필수다. 경로 ①은 별도 서명된 평문 비교 정책에서만 허용한다.",
@@ -35,5 +35,5 @@
     }
   ],
   "auto_rules": {"suspend_on": ["D-FNO", "D-DRF"]},
-  "experiments": {"ohttp_only": false}
+  "experiments": {"ohttp_only": false, "current_certificate": false}
 }

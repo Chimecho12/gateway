@@ -19,8 +19,12 @@ describe("시험 관측 탭", () => {
     expect(within(side).getByText("노드가 본 것")).toBeTruthy();
     const board = await screen.findByTestId("board-2x2");
     expect(board.querySelector("[data-cell=H]")?.textContent).toContain("a = 1.00");
-    expect(board.querySelector("[data-cell=O1]")?.textContent).toContain("12/7 뒤");
+    expect(board.querySelector("[data-cell=O1]")?.textContent).toContain("a = 1.00");
+    expect(board.querySelector("[data-cell=O1]")?.textContent).toContain("기준 충족");
+    expect(board.querySelector("[data-cell=O2]")?.textContent).toContain("기준 충족");
+    expect(board.querySelector("[data-cell=O2]")?.textContent).toContain("기관 식별 필드 0종");
     expect(board.querySelector("[data-cell=O0]")?.textContent).toContain("기준 충족");
+    expect(document.querySelector("[data-previous=ohttp]")?.textContent).toContain("기준 미충족");
     expect(screen.getByTestId("bytes-compare").textContent).toContain("OHTTP");
   });
 

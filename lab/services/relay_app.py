@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from backend.common import http as safe_http
-from backend.common.observation import BANNER, ObservationLog, inst_fields, record
+from backend.common.observation import BANNER, ObservationLog, inst_fields, inst_fields_prev, record
 from lab import config
 from lab.services.admin import loopback_only
 
@@ -47,7 +47,7 @@ def _observe(request: Request, kind: str, data: bytes, preview: str | None, cert
     observations.append(record(
         observer="relay", observer_id=OBSERVER_ID, endpoint=f"/{'relay' if kind == 'ohttp' else 'plain'}", path=kind,
         src_addr=request.client.host if request.client else None, content_type=request.headers.get("content-type"),
-        data=data, plaintext_visible=preview is not None, fields=inst_fields(cert),
+        data=data, plaintext_visible=preview is not None, fields=inst_fields(cert), fields_prev=inst_fields_prev(cert),
     ))
 
 

@@ -55,13 +55,13 @@ CODES: dict[str, CodeInfo] = {
         # 송신(경계 egress)
         _c("B-PTH", "송신", "BLOCK", "정책이 허용하지 않는 경로(OHTTP 필수인데 평문, 실험 정책 없이 OHTTP 단독)", CONTROL_TBD, "FR-ENC-09, FR-ENC-10; 후보 IF-2"),
         _c("B-KEY", "송신", "BLOCK", "목적지 키 설정이 고정값과 다름", CONTROL_TBD, "FR-ENC-10 키 고정"),
-        _c("B-IDN", "송신", "BLOCK", "기관 식별 필드가 바깥으로 나감", CONTROL_TBD, "FR-ENC-10; 자체 통제 가칭 N2SF-ORG2-4 제안"),
+        _c("B-IDN", "송신", "BLOCK", "기관 식별 필드가 바깥으로 나감(캡슐 안 헤더 허용 목록 밖, 외부용 확인서 스키마·금지 필드·공용 경계 서명 위반, 실험 정책 없는 현행 확인서)", CONTROL_TBD, "FR-ENC-10, FR-CRT-04·06·08·09; 자체 통제 가칭 N2SF-ORG2-4 제안"),
         # 전송(사업자 구간)
         _c("B-TRN", "전송", "BLOCK", "전송 구간 실패 또는 노드 거부(세부 코드 T-*, N-*가 함께 기록됨)", CONTROL_TBD, "사업자 구간 변조·재전송·목적지 오류; 무결성 계열"),
         _c("T-REQ", "전송", "BLOCK", "노드가 요청 캡슐을 열지 못함(전송 중 변조 의심)", CONTROL_TBD, "RFC 9458 캡슐 무결성; 무결성 계열"),
         _c("T-RES", "전송", "BLOCK", "게이트웨이가 응답 캡슐을 열지 못함(전송 중 변조 의심)", CONTROL_TBD, "RFC 9458 캡슐 무결성; 무결성 계열"),
         # 노드 사전 확인
-        _c("N-SIG", "노드", "BLOCK", "확인서 서명 불일치(게이트웨이를 거치지 않은 요청)", CONTROL_TBD, "검사 우회의 목적지 차단; 자체 통제 N2SF-ORG2 제안"),
+        _c("N-SIG", "노드", "BLOCK", "확인서 서명 불일치(게이트웨이를 거치지 않은 요청, 외부 노드는 공용 경계 키로 서명한 외부용 확인서만 받음)", CONTROL_TBD, "검사 우회의 목적지 차단, FR-CRT-06; 자체 통제 N2SF-ORG2 제안"),
         _c("N-DST", "노드", "BLOCK", "확인서의 목적지가 자신이 아님", CONTROL_TBD, "목적지 바꿔치기; 자체 통제 N2SF-ORG2 제안"),
         _c("N-GRD", "노드", "BLOCK", "확인서 등급이 노드 상한 초과", CONTROL_TBD, "기본지침 제66조 ④; 자체 통제 N2SF-ORG2 제안"),
         _c("N-EXP", "노드", "BLOCK", "확인서 유효기간 경과", CONTROL_TBD, "재전송 방지; 자체 통제 N2SF-ORG2 제안"),
@@ -71,7 +71,7 @@ CODES: dict[str, CodeInfo] = {
         _c("D-EVI", "반입", "BLOCK", "처리 증거가 없거나 형식이 틀림, 서명된 응답과 받은 응답이 다름", CONTROL_TBD, "확인서와 처리 증거의 건별 대조(FR-VER-02 1·6단계); 자체 통제 N2SF-ORG2 제안"),
         _c("D-FNO", "반입", "BLOCK", "증거 서명 키가 승인 목록에 없음(또는 그 키로 검증되지 않음)", CONTROL_TBD, "FR-VER-02 2단계, 승인 노드 키"),
         _c("D-DRF", "반입", "BLOCK", "증거의 모델 해시가 승인 모델 목록에 없음", CONTROL_TBD, "FR-VER-02 3단계, 승인 모델"),
-        _c("D-SWP", "반입", "BLOCK", "증거가 보낸 확인서·본문과 묶이지 않음(xcert_hash, request_digest)", CONTROL_TBD, "FR-VER-02 4단계; 자체 통제 N2SF-ORG2 제안"),
+        _c("D-SWP", "반입", "BLOCK", "증거가 보낸 확인서·본문과 묶이지 않음(xcert_hash, request_digest, 커밋먼트 열기)", CONTROL_TBD, "FR-VER-02 4단계, FR-CRT-05; 자체 통제 N2SF-ORG2 제안"),
         _c("D-RPL", "반입", "BLOCK", "증거 nonce 불일치·재사용 또는 처리 시각이 시한 밖", CONTROL_TBD, "FR-VER-02 5단계"),
         # 엔진 근거(dlp-svc 근거를 옮긴 기록 코드)
         _c("I-EVD", "엔진 근거", "RECORD", "결정 규칙의 근거로 등급 상향", "IF-14", "등급 근거 기준집, 기본지침 제2조 정의"),

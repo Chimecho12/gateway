@@ -6,7 +6,9 @@
 
 엔드포인트
   POST /v1/chat/completions        업무 단말(zone_a). Authorization: Bearer <OIDC 토큰>,
-                                   x-n2sf-transport: plain | ohttp-only | ohttp(기본), x-n2sf-terminal-id
+                                   x-n2sf-transport: plain | ohttp-only | ohttp(기본), x-n2sf-terminal-id,
+                                   x-n2sf-certificate-profile: external(기본, 외부용 확인서) | current(현행 확인서 O1 실험,
+                                   서명된 실험 정책 current_certificate 와 실험자 역할이 모두 있을 때만, 아니면 B-IDN)
   GET  /v1/verdicts                관리자 전용 판정 기록 목록. limit, action, code, dest_id, path_mode, since
   GET  /v1/verdicts/{request_ref}  판정 기록 단건
   GET  /v1/codes                   판정 코드 사전(DR-SCH-10)
@@ -115,6 +117,7 @@ async def chat(request: Request):
         authorization=request.headers.get("authorization"),
         terminal_id=request.headers.get("x-n2sf-terminal-id"),
         transport=request.headers.get("x-n2sf-transport"),
+        cert_profile=request.headers.get("x-n2sf-certificate-profile"),
     )
     outcome = await runtime.pipeline.handle(await request.body(), meta, send)
     decision, record = outcome.decision, outcome.record

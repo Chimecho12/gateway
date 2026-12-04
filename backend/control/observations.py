@@ -1,6 +1,6 @@
 """시험 관측 보관(FR-PTH-10, IF-NET-07, O01). 실험자 전용 자원이며 운영 관제 자료와 섞지 않는다.
 
-호스트 수집기(lab/tools/collect_observations.py)가 relay·node 의 기록을 읽어 올린다. 받을 때 v1 필드만 남기고
+호스트 수집기(lab/tools/collect_observations.py)가 relay·node 의 기록을 읽어 올린다. 받을 때 v2 필드만 남기고
 본문·필드 값은 받지 않는다(해시와 이름만). 모든 응답에 "실제 운영에서는 볼 수 없음" 배너를 붙인다.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from backend.common.observation import BANNER, OBS_VERSION
 FIELDS = {
     "obs_version": str, "ts": (int, float), "observer": str, "observer_id": str, "endpoint": str, "path": str,
     "src_addr": (str, type(None)), "content_type": (str, type(None)), "bytes": int, "body_sha256": str,
-    "plaintext_visible": bool, "inst_fields_present": bool, "inst_fields": list,
+    "plaintext_visible": bool, "inst_fields_present": bool, "inst_fields": list, "inst_fields_prev": list,
 }
 
 
@@ -27,7 +27,7 @@ def clean(rec: object) -> dict | None:
         if not isinstance(rec.get(name), kind):
             return None
         out[name] = rec[name]
-    if len(out["body_sha256"]) != 64 or not all(isinstance(f, str) and len(f) <= 64 for f in out["inst_fields"]):
+    if len(out["body_sha256"]) != 64 or not all(isinstance(f, str) and len(f) <= 64 for f in out["inst_fields"] + out["inst_fields_prev"]):
         return None
     out["observer_id"] = out["observer_id"][:40]
     out["endpoint"] = out["endpoint"][:40]

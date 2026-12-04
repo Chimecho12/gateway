@@ -7,6 +7,7 @@ config/policy/policy.json 원본에서 판을 만들고 정책 서명 키(state/
   python -m lab.tools.policy apply ohttp_required        PC01: 평문 경로를 B-PTH 로 막는 판
   python -m lab.tools.policy apply plain_allowed         C02: 경로 ① 평문 비교 실험 판
   python -m lab.tools.policy apply ohttp_only            경로 ② 실험 판(확인서·처리 증거 끔)
+  python -m lab.tools.policy apply current_certificate   FR-CRT-09 O1 실험 판(실험자 요청에 한해 경로 ③ 에 현행 확인서)
   python -m lab.tools.policy apply gpt2                  공개 소형 언어 모델(고정 리비전 해시)을 승인 모델에 더한 판
   python -m lab.tools.policy apply ohttp_only gpt2       여러 판을 겹칠 수 있다
   python -m lab.tools.policy apply default               운영 중 판을 지우고 기동 때 판으로 돌아감
@@ -29,7 +30,7 @@ from lab.store import load_signing_key, read_json
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "config" / "policy" / "policy.json"
-SUFFIX = {"ohttp_required": "ohttp-req", "plain_allowed": "plain", "ohttp_only": "ohttp-only", "gpt2": "gpt2"}
+SUFFIX = {"ohttp_required": "ohttp-req", "plain_allowed": "plain", "ohttp_only": "ohttp-only", "current_certificate": "cur-cert", "gpt2": "gpt2"}
 
 
 def build(source: dict, variants: list[str]) -> dict:
@@ -39,6 +40,8 @@ def build(source: dict, variants: list[str]) -> dict:
             src["transport"]["mode"] = v
         elif v == "ohttp_only":
             src["experiments"]["ohttp_only"] = True
+        elif v == "current_certificate":
+            src["experiments"]["current_certificate"] = True
         elif v == "gpt2":
             for d in src["destinations"]:
                 if d["dest_id"] == config.EXT_DEST:
@@ -80,10 +83,12 @@ def main() -> None:
             print("운영 중 판 없음(기동 때 판 사용)")
             return
         b = read_json(target)
-        print(f"{b['policy_version']} transport.mode={b['transport']['mode']} ohttp_only={b['experiments']['ohttp_only']}")
+        print(f"{b['policy_version']} transport.mode={b['transport']['mode']} ohttp_only={b['experiments']['ohttp_only']} "
+              f"current_certificate={b['experiments']['current_certificate']}")
         return
     bundle = apply(Path(a.state), live, a.variants)
-    print("기동 때 판으로 돌아갔습니다." if bundle is None else f"적용: {bundle['policy_version']} (transport.mode={bundle['transport']['mode']}, ohttp_only={bundle['experiments']['ohttp_only']})")
+    print("기동 때 판으로 돌아갔습니다." if bundle is None else f"적용: {bundle['policy_version']} (transport.mode={bundle['transport']['mode']}, "
+          f"ohttp_only={bundle['experiments']['ohttp_only']}, current_certificate={bundle['experiments']['current_certificate']})")
 
 
 if __name__ == "__main__":

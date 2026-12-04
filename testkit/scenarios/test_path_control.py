@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from backend.common import http as safe_http
 from backend.common.canonical import canonical_json, hmac_hex
-from backend.common.observation import BANNER, ObservationLog, inst_fields, read_records, record
+from backend.common.observation import BANNER, ObservationLog, inst_fields, inst_fields_prev, read_records, record
 from backend.common.policy import append_status, effective_status, finalize_source, load_bundle, read_status, sign_bundle
 from backend.common.policy_live import BundleWatcher
 from backend.common.signing import KeyRing, SigningKey
@@ -298,10 +298,13 @@ def test_ct02_loopback_guard_rejects_remote_callers():
 def test_ob01_observation_records_names_not_values(tmp_path):
     cert = {"sig": {"key_id": "INST-CERT-01", "value": "x"}, "user_ref": "u" * 64, "nonce": "n"}
     fields = inst_fields(cert, ["content-type", "n2sf-certificate"])
-    assert fields == ["certificate.sig.key_id", "certificate.user_ref", "header.n2sf-certificate"]
+    assert fields == ["certificate.sig.key_id", "certificate.user_ref"]  # 관측 기준 2판: 운반 헤더 자체는 세지 않는다
+    prev = inst_fields_prev(cert, ["content-type", "n2sf-certificate"])
+    assert prev == ["certificate.sig.key_id", "certificate.user_ref", "header.n2sf-certificate"]  # 1판
     log = ObservationLog(tmp_path / "relay.jsonl")
     rec = record(observer="relay", observer_id="relay-lab-1", endpoint="/plain", path="plain", src_addr="127.0.0.1",
-                 content_type="application/json", data=b'{"secret":"body"}', plaintext_visible=True, fields=fields)
+                 content_type="application/json", data=b'{"secret":"body"}', plaintext_visible=True, fields=fields, fields_prev=prev)
+    assert rec["obs_version"] == "2" and rec["inst_fields_prev"] == prev
     log.append(rec)
     recs, offset = read_records(tmp_path / "relay.jsonl")
     assert recs == [rec] and offset > 0 and "secret" not in (tmp_path / "relay.jsonl").read_text(encoding="utf-8")

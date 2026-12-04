@@ -73,6 +73,7 @@ describe("배너", () => {
     const { container, rerender } = render(<ExperimentBanner reasons={experimentReasons({ transport_mode: "ohttp_required" })} />);
     expect(container.querySelector("[data-banner=experiment]")).toBeNull();
     rerender(<ExperimentBanner reasons={experimentReasons({ transport_mode: "plain_allowed", experiments: { ohttp_only: true } })} />);
+    expect(experimentReasons({ experiments: { ohttp_only: false, current_certificate: true } }).join(" ")).toContain("현행 확인서(O1)");
     const note = screen.getByRole("note", { name: "실험 정책 배너" });
     expect(note.textContent).toContain("평문 허용");
     expect(note.textContent).toContain("경로 ②");
