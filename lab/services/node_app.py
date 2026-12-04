@@ -15,12 +15,13 @@ import base64
 import json
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, Request, Response
 from fastapi.responses import JSONResponse
 
 from backend.common import xcert
 from backend.common.grade import Grade
 from backend.common.observation import BANNER, ObservationLog, inst_fields, inst_fields_prev, record
+from backend.common.service import make_app
 from backend.node.precheck import NodePrecheck
 from backend.node.runtime import NodeRuntime
 from backend.ohttp import bhttp
@@ -28,9 +29,10 @@ from backend.ohttp.capsule import MEDIA_RESPONSE, OhttpError, open_request
 from lab import config
 from lab.services import model
 from lab.services.admin import loopback_only
+from lab.services.runtime import ledger
 from lab.store import load_ring, load_signing_key, read_json
 
-app = FastAPI(title="node")
+app = make_app("node")  # 본문 상한 512KiB, 자동 문서 끔(R2-M5, R2-L5)
 _parts: dict = {}
 OBSERVER_ID = config.OBSERVER_ID or f"node-{config.NODE_ROLE}"
 observations = ObservationLog(Path(config.OBS_DIR) / f"{OBSERVER_ID}.jsonl" if config.OBS_DIR else None)
@@ -42,7 +44,8 @@ def parts() -> dict:
         key = load_signing_key(config.STATE_DIR / "evidence_signing.json")
         dest_id = config.EXT_DEST if role_ext else config.INT_DEST
         ring_file = config.SHARED_BOUNDARY_RING_FILE if role_ext else "inst_cert_ring.json"
-        precheck = NodePrecheck(dest_id, Grade.O if role_ext else Grade.S, load_ring(config.STATE_DIR / ring_file), external=role_ext)
+        precheck = NodePrecheck(dest_id, Grade.O if role_ext else Grade.S, load_ring(config.STATE_DIR / ring_file), external=role_ext,
+                                ledger=ledger(f"node-{config.NODE_ROLE}-nonce", xcert.TIME_QUANTUM))  # 재시작에도 nonce 재사용 거부(R2-L1)
         _parts["dest_id"] = dest_id
         _parts["runtime"] = NodeRuntime(key=key, precheck=precheck, engine=model.primary(), swap_engine=model.swapped,
                                         accept_uncertified=config.NODE_ACCEPT_UNCERTIFIED)

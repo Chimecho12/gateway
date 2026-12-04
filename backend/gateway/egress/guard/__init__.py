@@ -19,8 +19,9 @@ egress 가 보내기 직전에 check 를 부른다. 결과가 None(PASS)이면 �
                                         허용 목록 밖 헤더, FR-CRT-04 금지 필드, 외부용 스키마·시각 양자화 위반, 공용 경계 링 밖 키
                                         (기관별 키·기관 확인서 키) 서명, 확인서 밖 salt. 현행 확인서(O1)는 서명된 실험 정책
                                         experiments.current_certificate 이고 경로 ③ 일 때만 n2sf-salt 헤더와 내부 확인서 스키마를 허용
-N2SF_GUARD_CHECKS 의 기본은 path 다(key 는 12/7 뒤 본구현 자리). idn 은 설정과 무관하게 egress 가 늘 실행한다
-(lab/services/egress_app.py, 설정에 없으면 path 등 다음에 따로 부른다).
+검사 구성(R2-M3): path 는 설정과 무관하게 늘 첫 검사, idn 도 설정과 무관하게 늘 들어간다(마지막).
+N2SF_GUARD_CHECKS 는 그 사이에 더할 검사(key)를 고르는 값이며 기본은 path 다. 값이 비었거나 모르는 이름이 있으면
+from_env 가 ValueError 를 내고 egress 는 기동하지 않는다(lab/services/egress_app.py 는 모듈을 읽을 때 만든다).
 평문 허용은 정책 묶음 transport.mode = plain_allowed(실험 정책)일 때만이며, core 가 판정 기록 단계 메모에 남긴다.
 """
 from __future__ import annotations
@@ -127,13 +128,20 @@ class CompositeGuard:
         return None
 
 
+ALWAYS_FIRST, ALWAYS_LAST = "path", "idn"
+
+
 def from_env(value: str | None = None) -> CompositeGuard:
-    raw = value if value is not None else os.environ.get("N2SF_GUARD_CHECKS", "path")
+    """설정 값에서 검사 목록을 만든다. path 는 늘 처음, idn 은 늘 마지막. 비었거나 모르는 이름이면 ValueError(기동 거부)."""
+    raw = value if value is not None else os.environ.get("N2SF_GUARD_CHECKS", ALWAYS_FIRST)
     names = [n.strip() for n in raw.split(",") if n.strip()]
+    if not names:
+        raise ValueError("N2SF_GUARD_CHECKS 가 비었다")
     unknown = [n for n in names if n not in CHECKS]
     if unknown:
         raise ValueError(f"알 수 없는 검사: {unknown}")
-    return CompositeGuard([CHECKS[n]() for n in names])
+    middle = [n for n in dict.fromkeys(names) if n not in (ALWAYS_FIRST, ALWAYS_LAST)]
+    return CompositeGuard([CHECKS[n]() for n in [ALWAYS_FIRST, *middle, ALWAYS_LAST]])
 
 
 async def guarded_check(guard: TransportGuard, ctx: dict, key_config_sha256: str | None, policy: dict, timeout: float = 1.0) -> str | None:

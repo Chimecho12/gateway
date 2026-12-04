@@ -3,10 +3,13 @@
 # 노드 훅은 노드 쪽 실험자 콘솔(lab.tools.ctl)로만, 정책 판은 정책 서명 키를 가진 관리자 도구(lab.tools.policy)로만 바꾼다.
 # 사용: bash scripts/attacks.sh local    (scripts/local_up.sh 환경)
 #       bash scripts/attacks.sh docker   (단일 VM Compose. core 8080·control 8087 을 127.0.0.1 로 연 override 필요, deploy/single-vm 참고)
+# 토큰(사용자·실험자·관리자·같은 계정 관리자)은 호스트에서 발급해 실행 때만 넘긴다(scripts/tokens.sh, R2-H1).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 MODE="${1:-local}"
 PY="${PYTHON:-python3}"
+. scripts/tokens.sh
+issue_tokens || exit 2
 export N2SF_CORE_URL="${N2SF_CORE_URL:-http://127.0.0.1:8080}" N2SF_CONTROL_URL="${N2SF_CONTROL_URL:-http://127.0.0.1:8087}"
 export N2SF_STATE="$(pwd)/state/terminal"
 if [ "$MODE" = "docker" ]; then N="docker compose exec -T node"; else N=""; fi

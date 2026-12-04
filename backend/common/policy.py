@@ -5,6 +5,11 @@
   - 정지(suspended): 닫는 방향이라 서명 없이 덧붙일 수 있다(pathmon 자동 정지, FR-PTH-06).
   - 재개(active)   : 정책 서명 키의 서명이 있어야 효력이 있다(관리자 승인, FR-PTH-07).
 core 는 요청마다 상태 파일의 수정 시각을 보고 바뀌었으면 다시 읽는다.
+
+용도 영역(R1-L6): 정책 서명 키가 서명하는 두 객체에 서명 대상 안의 typ 필드를 둔다. 묶음은 "n2sf-policy-bundle"
+(묶음 판 3), 상태 항목은 "n2sf-policy-status"(상태 판 2). 다른 typ 이거나 typ 이 없는 객체는 서명이 맞아도 받지 않는다.
+판 이관: 묶음 판 2 는 받지 않는다(provision·lab.tools.policy 로 다시 서명). 상태 파일 판 1 은 읽되, 그 안의 서명된
+재개(active) 항목은 typ 이 없으므로 효력이 없고(닫는 방향), 정지 항목은 그대로 효력이 있다. 새로 쓰면 판 2 로 바꾼다.
 """
 from __future__ import annotations
 
@@ -17,9 +22,13 @@ from pathlib import Path
 from .canonical import hash_obj
 from .grade import Grade
 from .schema import check as schema_check
+from .filelock import atomic_write
 from .signing import KeyRing, SigningKey, sign_object, strip_signature, verify_object
 
-STATUS_VERSION = "1"
+STATUS_VERSION = "2"
+LEGACY_STATUS_VERSIONS = ("1",)
+BUNDLE_TYP = "n2sf-policy-bundle"
+STATUS_TYP = "n2sf-policy-status"
 
 
 class PolicyError(Exception):
@@ -97,7 +106,7 @@ def finalize_source(source: dict, key_config_sha256: dict[str, str]) -> dict:
 
 def sign_bundle(key: SigningKey, bundle: dict) -> dict:
     body = strip_signature(bundle)
-    schema_check("policy_bundle", body)
+    schema_check("policy_bundle", body)  # typ = n2sf-policy-bundle, bundle_version = 3
     if any(p["config_sha256"] == "provision" for p in body["transport"]["key_pins"]):
         raise PolicyError("key_pins 에 채우지 않은 값이 있음")
     return sign_object(key, body)
@@ -106,6 +115,8 @@ def sign_bundle(key: SigningKey, bundle: dict) -> dict:
 def load_bundle(signed: dict, ring: KeyRing) -> PolicyBundle:
     if not verify_object(ring, signed):
         raise PolicyError("정책 묶음 서명 불일치")
+    if signed.get("typ") != BUNDLE_TYP:
+        raise PolicyError("정책 묶음 용도(typ)가 아님")
     try:
         schema_check("policy_bundle", signed)
     except ValueError as exc:
@@ -135,8 +146,8 @@ def load_bundle(signed: dict, ring: KeyRing) -> PolicyBundle:
 
 
 # 목적지 상태 파일 -------------------------------------------------------------
-# 형식: {"status_version": "1", "entries": [항목, ...]}
-# 항목: {"seq": 1, "dest_id": "ext-ai", "status": "suspended"|"active", "reason_code": "D-DRF",
+# 형식: {"status_version": "2", "entries": [항목, ...]}   (판 1 파일은 읽기만, 위 이관 규칙)
+# 항목: {"typ": "n2sf-policy-status", "seq": 1, "dest_id": "ext-ai", "status": "suspended"|"active", "reason_code": "D-DRF",
 #        "at": 1764800000, "by": "pathmon"|"control:<관리자 참조값>", "policy_version": "p-...",
 #        "sig": {"key_id", "value"}  (active 일 때만 필요)}
 
@@ -145,7 +156,7 @@ def read_status(path: Path) -> list[dict]:
     if not path.exists():
         return []
     doc = json.loads(path.read_text(encoding="utf-8"))
-    if doc.get("status_version") != STATUS_VERSION or not isinstance(doc.get("entries"), list):
+    if doc.get("status_version") not in (STATUS_VERSION, *LEGACY_STATUS_VERSIONS) or not isinstance(doc.get("entries"), list):
         raise PolicyError("목적지 상태 파일 형식 오류")
     return doc["entries"]
 
@@ -160,14 +171,17 @@ def append_status(
     policy_version: str,
     signer: SigningKey | None = None,
     clock=time.time,
+    still_held=None,
 ) -> dict:
-    """목적지 상태 갱신 함수 경계(pathmon·control 이 부른다). 정지는 서명 없이, 재개는 정책 서명 키로."""
+    """목적지 상태 갱신 함수 경계(pathmon·control 이 부른다). 정지는 서명 없이, 재개는 정책 서명 키로.
+    still_held 를 주면 교체 직전에 잠금을 아직 가졌는지 확인하고, 회수당했으면 쓰지 않는다(LockLost, R1-L7)."""
     if status not in ("suspended", "active"):
         raise PolicyError("status 는 suspended 또는 active")
     if status == "active" and signer is None:
         raise PolicyError("재개에는 정책 서명 키의 서명이 필요하다")
     entries = read_status(path)
     entry = {
+        "typ": STATUS_TYP,
         "seq": len(entries) + 1,
         "dest_id": dest_id,
         "status": status,
@@ -180,9 +194,8 @@ def append_status(
         entry = sign_object(signer, entry)
     entries.append(entry)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"status_version": STATUS_VERSION, "entries": entries}, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    data = json.dumps({"status_version": STATUS_VERSION, "entries": entries}, ensure_ascii=False, indent=1).encode("utf-8")
+    atomic_write(path, data, still_held=still_held)  # 임시 파일 + fsync + os.replace
     return entry
 
 
@@ -195,6 +208,6 @@ def effective_status(bundle: PolicyBundle, entries: list[dict], ring: KeyRing) -
             continue
         if e.get("status") == "suspended":
             status[dest_id] = "suspended"
-        elif e.get("status") == "active" and verify_object(ring, e):
+        elif e.get("status") == "active" and e.get("typ") == STATUS_TYP and verify_object(ring, e):
             status[dest_id] = "active"
     return status

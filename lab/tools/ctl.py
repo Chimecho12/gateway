@@ -16,7 +16,7 @@ import json
 import os
 import sys
 
-import httpx
+from backend.common import http as safe_http
 
 PORTS = {"relay": int(os.environ.get("N2SF_RELAY_PORT", "8082")), "node": int(os.environ.get("N2SF_NODE_PORT", "8083"))}
 
@@ -28,33 +28,33 @@ def main() -> None:
     target, cmd = sys.argv[1], sys.argv[2]
     base = f"http://127.0.0.1:{PORTS[target]}/admin"
     if cmd == "mode" and len(sys.argv) == 4:
-        r = httpx.post(f"{base}/mode/{sys.argv[3]}")
+        r = safe_http.post(f"{base}/mode/{sys.argv[3]}")
         print(f"{target} 모드: {r.json().get('mode', r.json())}")
         sys.exit(0 if r.status_code == 200 else 1)
     elif cmd == "clear":
-        httpx.post(f"{base}/clear")
+        safe_http.post(f"{base}/clear")
         print("관찰 기록을 비웠습니다.")
     elif cmd == "uncertified" and target == "node" and len(sys.argv) == 4:
-        r = httpx.post(f"{base}/uncertified/{sys.argv[3]}")
+        r = safe_http.post(f"{base}/uncertified/{sys.argv[3]}")
         print(f"노드 확인서 없는 요청 처리(경로 ②): {r.json()}")
         sys.exit(0 if r.status_code == 200 else 1)
     elif cmd == "modes" and target == "node":
-        for name, desc in httpx.get(f"{base}/state").json()["modes"].items():
+        for name, desc in safe_http.get(f"{base}/state").json()["modes"].items():
             print(f"{name:<16} {desc}")
     elif cmd == "obs":
-        data = httpx.get(f"{base}/observed").json()
+        data = safe_http.get(f"{base}/observed").json()
         print(f"[{data['banner']}] {data['observer_id']}")
         for o in data["records"][-10:]:
             print(json.dumps(o, ensure_ascii=False))
     elif cmd == "observed" and target == "relay":
-        state = httpx.get(f"{base}/state").json()
+        state = safe_http.get(f"{base}/state").json()
         print(f"현재 모드: {state['mode']}")
         for o in state["observed"][-5:]:
             seen = o["readable_text_seen"]
             print(f"- 경로 {o['path']:<5} {o['bytes']:>5}바이트  앞부분(16진수) {o['first_bytes_hex']}")
             print(f"  중계자가 읽은 글자: {seen!r}" if seen else "  중계자가 읽은 글자: 없음(암호문)")
     else:
-        print(json.dumps(httpx.get(f"{base}/state").json(), ensure_ascii=False, indent=1))
+        print(json.dumps(safe_http.get(f"{base}/state").json(), ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":

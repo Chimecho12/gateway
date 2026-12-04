@@ -1,5 +1,7 @@
 // 화면 문구의 주장 수위(NFR-POL-06). 효과를 말하는 문장은 여기 것만 쓴다.
-// tests/generated.test.ts 가 화면 소스에서 BANNED_PHRASES 를 찾고, testkit/scenarios/test_frontend.py(UI07)가 문서에서 찾는다(이 파일은 제외).
+// 금지 표현 목록은 claims_banned.json 하나다(그대로 찾는 문구 + 변형 정규식, R2-M6).
+// tests/generated.test.ts 가 화면 소스에서, testkit/scenarios/test_frontend.py(UI07)가 문서·화면 전체에서 찾는다(이 파일·목록 파일은 제외).
+import banned from "./claims_banned.json";
 
 export const CLAIMS = {
   ohttpScope: "기본 정책은 외부 AI 송신에 OHTTP 를 요구한다. 평문·OHTTP 단독 경로는 서명된 실험 정책과 실험자 역할을 요구한다.",
@@ -12,16 +14,17 @@ export const CLAIMS = {
   controlScope: "관제가 통제하는 것은 기관 쪽 송신 정책과 키·릴레이 선택뿐이다. 릴레이와 노드는 기관이 통제하지 않는다.",
   mapping: "통제 ID 는 원문 확인된 IF-2, IF-14, N2SF-ORG1-1, N2SF-ORG1-2 외에는 '부록 1 확인 필요'로 표시한다.",
   noRaw: "이 화면에는 원문과 사용자·단말 식별자 원값이 없다. 참조값은 기관 키 HMAC 이다.",
+  localLimit:
+    "로컬 모드(scripts/local_up.sh)는 단말·서비스·시험 발급자 열쇠가 한 호스트에 있다. 역할 통제는 호스트 사용자에 대한 보호가 아니며, 영역 분리는 Docker·VM 배치에서만 시험한다.",
+  delivery:
+    "관제는 판정 경로가 아니다. 텔레메트리는 버릴 수 있고 버린 건수를 사유별로 보인다. 목적지 정지를 일으키는 반입 차단 이벤트만 요청 처리 안에서 바로 보낸다.",
 } as const;
 
 /** 근거를 넘는 표현. 화면·문서에 쓰지 않는다. */
-export const BANNED_PHRASES: readonly string[] = [
-  "막는다",
-  "전구간",
-  "익명화",
-  "N2SF 준수 완료",
-  "기밀성 보장",
-  "기업망",
-  "DLP가 못 거른",
-  "DLP 가 못 거른",
-];
+export const BANNED_PHRASES: readonly string[] = banned.phrases;
+export const BANNED_PATTERNS: readonly RegExp[] = banned.patterns.map((p) => new RegExp(p, "u"));
+
+/** 문장에서 찾은 금지 표현(문구 또는 정규식 원문). */
+export function overclaims(text: string): string[] {
+  return [...BANNED_PHRASES.filter((w) => text.includes(w)), ...banned.patterns.filter((_, i) => BANNED_PATTERNS[i]!.test(text))];
+}

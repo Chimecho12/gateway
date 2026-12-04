@@ -182,18 +182,40 @@ def test_ui06_frontend_sources_never_interpret_html():
     assert hits == []
 
 
-BANNED = ("막는다", "전구간", "익명화", "N2SF 준수 완료", "기밀성 보장")
+BANNED_FILE = FRONTEND / "shared" / "claims_banned.json"
 
 
-def test_ui07_new_docs_and_screens_avoid_overclaims():
+def _banned() -> tuple[list[str], list[re.Pattern]]:
+    data = json.loads(BANNED_FILE.read_text(encoding="utf-8"))
+    return data["phrases"], [re.compile(p) for p in data["patterns"]]
+
+
+def overclaims(text: str) -> list[str]:
+    phrases, patterns = _banned()
+    return [w for w in phrases if w in text] + [p.pattern for p in patterns if p.search(text)]
+
+
+def _claim_targets() -> list[Path]:
+    """문서·화면 전체(R2-M6): 모든 docs/**/*.md, 저장소의 모든 README.md, 화면 소스. claims.ts 와 목록 파일만 뺀다."""
+    skip = {"node_modules", "dist", ".venv", "state", "secure", ".run", ".git", ".tmp"}
     targets = [p for p in _sources() if p.name != "claims.ts"]
-    targets += [ROOT / "README.md", FRONTEND / "README.md", *sorted((ROOT / "docs" / "observation").glob("*.md"))]
-    targets += sorted((ROOT / "docs").glob("demo_*.md"))
-    targets += sorted(ROOT.glob("backend/**/README.md")) + sorted(ROOT.glob("lab/services/README.md"))
+    targets += [p for p in sorted((ROOT / "docs").rglob("*.md")) if not skip & set(p.parts)]
+    targets += [p for p in sorted(ROOT.rglob("README.md")) if not skip & set(p.relative_to(ROOT).parts)]
+    return sorted(set(targets))
+
+
+def test_ui07_docs_and_screens_avoid_overclaims():
+    targets = _claim_targets()
+    assert len(targets) > 40
     found = []
     for p in targets:
-        if not p.exists():
-            continue
-        text = p.read_text(encoding="utf-8")
-        found += [f"{p.relative_to(ROOT)}: {w}" for w in BANNED if w in text]
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            found += [f"{p.relative_to(ROOT)}:{i}: {w}" for w in overclaims(line)]
     assert found == []
+
+
+def test_ui07b_banned_patterns_catch_variants():
+    for text in ("요청을 막아 준다", "유출을 막았다", "기밀성을 보장한다", "보장된다", "완벽하게 숨긴다", "전부 탐지", "모두 차단한다", "완전히 숨긴다"):
+        assert overclaims(text), text
+    for text in ("보장하지 않는다", "보장이 아니다", "B-PTH 로 닫는다", "기준 충족"):
+        assert overclaims(text) == [], text

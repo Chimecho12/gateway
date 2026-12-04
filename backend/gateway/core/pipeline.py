@@ -1,17 +1,18 @@
 """게이트웨이 core 요청 처리(PipelineOrchestrator, FR-GW-05).
 
 단계는 고정 순서이며 건너뛸 수 없다.
-  1 auth         인증: OIDC 토큰 검증(B-AUT)
-  2 posture      단말 상태: 12/7 전에는 '미확인' 기록만
+  1 auth         인증: OIDC 토큰 검증(B-AUT). 토큰에 단말 클레임(n2sf_tid)이 있으면 단말 ID 헤더가 같아야 한다(R1-L2)
+  2 posture      단말 상태: 12/7 전에는 '미확인' 기록만. 단말 참조값은 토큰 클레임(결속), 없으면 헤더(자기 신고)
   3 format       형식: 엄격 파싱·스키마(B-SCH), 라벨 읽기, 권위 본문 재조립, 완전 피복(D-COV), 목적지 승인(B-APV)
-  4 dlp          내용 판정: dlp-svc 판정을 사전의 고정 표로 코드로 옮김(B-GRD, B-HLD, B-RSK, B-UNR 등)
+  4 dlp          내용 판정: dlp-svc 판정을 사전의 고정 표로 코드로 옮김(B-GRD, B-HLD, B-RSK, B-UNR 등).
+                 응답이 PASS 인데 요청 등급이 세션 하한보다 낮거나 목적지 상한보다 높으면 모순 응답으로 B-ERR(계산 없이 비교만)
   5 certificate  확인서: 내부 확인서 발급(경로 ② 실험 정책이면 끔, 실험 정책 없이 ② 면 B-PTH).
                  노드에는 외부용 확인서 v2(공용 경계 키 서명, 커밋먼트)를 보낸다. 현행 확인서(O1 구성)는
                  서명된 실험 정책 current_certificate 와 실험자 역할이 모두 있을 때만 고르고, 아니면 B-IDN(FR-CRT-09)
-  6 send         송신: egress 또는 내부 노드로 봉투 전달(B-TRN + T-*/N-*)
+  6 send         송신: egress 또는 내부 노드로 봉투 전달(B-TRN + T-*/N-*). 사전의 송신 코드 집합 밖 값은 B-ERR
   7 import       반입 판정: 처리 증거 6단계 대조(D-EVI, D-FNO, D-DRF, D-SWP, D-RPL). D-SWP 에서 커밋먼트를 c_salt 로 연다
   8 deliver      전달: 응답 원장·세션 하한 갱신 후 업무망으로
-  9 record       기록: 판정 기록 저장, 단계별 텔레메트리 발행
+  9 record       기록: 판정 기록 저장, 단계별 텔레메트리 발행(정지를 일으키는 반입 차단 이벤트는 큐 없이 바로 보낸다)
 어느 단계든 예외·시간 초과·dlp-svc 무응답이면 B-ERR 로 막는다(_error 가 예외 시 유일한 종료).
 게이트웨이는 등급을 계산하거나 올리지 않는다. 등급은 dlp-svc 응답을 그대로 쓴다(FR-CHK-02).
 기록·텔레메트리에는 원문·탐지 값·식별자 원값을 넣지 않는다.
@@ -26,7 +27,7 @@ from typing import Awaitable, Callable
 from backend.catalog.store import CatalogStore
 from backend.common.binding import bytes_bucket, grade_of
 from backend.common.canonical import canonical_json, hash_obj, hash_text
-from backend.common.codes import action_of, controls_for, map_dlp
+from backend.common.codes import REMOTE_ERROR_CODES, TRANSPORT_CODES, action_of, controls_for, map_dlp
 from backend.common.grade import Grade
 from backend.common.oidc import EXPERIMENTER_ROLE
 from backend.common.policy import Destination
@@ -40,7 +41,7 @@ from .dlp_client import DlpClient, DlpUnavailable
 from .import_judge import ImportJudge, ImportResult, SentContext
 from .labels.reader import LabelReader, Reading
 from .labels.registry import RegistryStore
-from .labels.session import LedgerEntry, ResponseLedger, SessionStore
+from .labels.session import LedgerEntry, LowerFloor, ResponseLedger, SessionStore
 from .manifest.coverage import check_coverage
 from .manifest.parser import SchemaViolation, parse_request, reason_category
 from .manifest.renderer import RenderError, render_messages
@@ -85,6 +86,8 @@ class RequestContext:
     role: str | None = None
     path_mode: str | None = None  # 경로 헤더를 확인한 뒤의 요청 경로
     request_id: str | None = None  # 처리 중에만 쓰고 기록하지 않는다
+    actor_ref: str | None = None  # 관제 경보 묶음용(B-PTH 이벤트에만 싣는다). 판정 기록에는 남기지 않는다
+    terminal_bound: bool = False  # 단말 참조값이 토큰 클레임에서 왔는가
 
 
 @dataclass
@@ -217,13 +220,17 @@ class GatewayPipeline:
         except AuthError as exc:
             return self._stop(run, ctx, "block", ["B-AUT"], exc.reason)
         ctx.user_ref, ctx.role = self.refs.user_ref(principal.sub), principal.role
+        ctx.actor_ref = self.refs.actor_ref(principal.sub)
+        if principal.terminal is not None and meta.terminal_id is not None and meta.terminal_id != principal.terminal:
+            return self._stop(run, ctx, "block", ["B-AUT"], "terminal")  # 단말 ID 헤더가 토큰의 단말 클레임과 다름(R1-L2)
         run.done("pass")
 
         # 2 단말 상태(미확인 기록)
         run.start("posture")
-        ctx.terminal_ref = self.refs.terminal_ref(meta.terminal_id or "unknown")
+        ctx.terminal_bound = principal.terminal is not None
+        ctx.terminal_ref = self.refs.terminal_ref(principal.terminal or meta.terminal_id or "unknown")
         device_posture_hash = posture_hash(self.posture.state(ctx.terminal_ref))
-        run.done("unknown", note="미확인(FR-ICN-01 은 12/7 뒤)")
+        run.done("unknown", note="미확인(FR-ICN-01 은 12/7 뒤); 단말 ID " + ("토큰 결속" if ctx.terminal_bound else "자기 신고"))
 
         # 3 형식
         run.start("format")
@@ -295,6 +302,8 @@ class GatewayPipeline:
         aggregate = Grade.parse(dlp["aggregate_grade"])
         if aggregate < reading.session_floor:  # dlp-svc 요청 등급은 세션 하한을 포함해야 한다(R1). 어긋나면 계산하지 않고 막는다
             return self._stop(run, ctx, "error", ["B-ERR"], "dlp 요청 등급이 세션 하한보다 낮음", audit=audit, **common)
+        if dlp["verdict"] == "PASS" and aggregate > dest.grade_ceiling:  # 모순 응답(R2-M3): 등급은 계산하지 않고 정책 상한과 비교만
+            return self._stop(run, ctx, "error", ["B-ERR"], "dlp 모순 응답: PASS 인데 요청 등급이 목적지 상한 초과", audit=audit, **common)
         common.update(aggregate_grade=aggregate, statement=statement, defaults_used=list(dlp["defaults_used"]), audit=audit)
         if dlp["verdict"] != "PASS":
             shown = [] if "UNLABELED" in dlp["reasons"] else notices(statement, only_above=dest.grade_ceiling)
@@ -440,11 +449,13 @@ class GatewayPipeline:
                 result = await sender(dest, envelope, decision.path_mode or DEFAULT_PATH)
                 resp_kind, relay_id = result.resp_kind, result.relay_id
                 payload = result.payload or {}
-                if result.transport_code:  # 송신 검사 코드(B-PTH 등)는 그대로, 전송 구간 코드는 B-TRN 과 함께
-                    codes = [result.transport_code] if result.transport_code.startswith("B-") else ["B-TRN", result.transport_code]
+                if result.transport_code:  # 송신 검사 코드(B-PTH 등)는 그대로, 전송 구간 코드는 B-TRN 과 함께. 사전 집합 밖이면 B-ERR
+                    tc = result.transport_code
+                    codes = ["B-ERR"] if tc not in TRANSPORT_CODES else [tc] if tc.startswith("B-") else ["B-TRN", tc]
                 elif result.status != 200:
-                    error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
-                    codes = ["B-TRN", str(error.get("code", "T-NET"))]
+                    error = payload.get("error") if isinstance(payload, dict) and isinstance(payload.get("error"), dict) else {}
+                    remote = str(error.get("code", "T-NET"))
+                    codes = ["B-TRN", remote] if remote in REMOTE_ERROR_CODES else ["B-ERR"]
                 ok = codes == passed
                 stages.append(StageResult("send", "pass" if ok else "block", [] if ok else codes, (time.perf_counter() - t) * 1000))
                 # 7 반입 판정
@@ -483,7 +494,8 @@ class GatewayPipeline:
             codes, content = ["B-ERR"], None
             stages.append(StageResult(stage, "error", ["B-ERR"], 0.0, type(exc).__name__))
         action = action_of(codes)
-        record = self._record(decision, action, codes, stages, evidence_hash, resp_kind, relay_id)
+        # 기록·텔레메트리는 스레드에서: 정지를 일으키는 이벤트의 바로 보내기(짧은 시간 제한·재시도)가 이벤트 루프를 막지 않게 한다
+        record = await asyncio.to_thread(self._record, decision, action, codes, stages, evidence_hash, resp_kind, relay_id)
         return Outcome(action, codes, decision, content if action == "PASS" else None, record, import_result)
 
     def _record(self, decision: Decision, action: str, codes: list[str], stages: list[StageResult], evidence_hash: str | None, resp_kind: str, relay_id: str | None) -> dict:
@@ -536,6 +548,7 @@ class GatewayPipeline:
                 s["result"],
                 request_ref=record["request_ref"],
                 terminal_ref=record["terminal_ref"],
+                actor_ref=decision.ctx.actor_ref if "B-PTH" in s["codes"] else None,  # PC01 경보 묶음(R2-L6)
                 transport=record["path_mode"],
                 relay_id=relay_id if s["stage"] == "send" else None,
                 dest_id=record["dest_id"],
@@ -566,6 +579,9 @@ class GatewayPipeline:
             response_sha256=hash_text(response_text),
             grade=grade,
         )
+        try:
+            self.sessions.advance_by_key(cert["session"]["session_key"], grade, decision.certificate.cert_hash)
+        except LowerFloor:  # 같은 세션의 다른 요청이 그 사이 하한을 올림: 하한을 내리지 않고 전달하지 않는다
+            return ["B-ERR"], None
         self.ledger.add(entry)
-        self.sessions.advance_by_key(cert["session"]["session_key"], grade, decision.certificate.cert_hash)
         return ["PASS"], entry

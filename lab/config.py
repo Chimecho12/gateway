@@ -36,8 +36,16 @@ OIDC_AUDIENCE = os.environ.get("N2SF_OIDC_AUDIENCE", "")
 OIDC_JWKS_URL = os.environ.get("N2SF_OIDC_JWKS_URL", "")
 OIDC_ALGORITHMS = os.environ.get("N2SF_OIDC_ALGORITHMS", "")
 OIDC_ALLOWED_ROLES = os.environ.get("N2SF_OIDC_ALLOWED_ROLES", "")
-ISSUER_STATE = os.environ.get("N2SF_ISSUER_STATE", "")  # 시험 발급자 비밀키 폴더(단말 실습용)
-TOKEN = os.environ.get("N2SF_TOKEN", "")  # 이미 받은 토큰이 있으면 그대로 쓴다
+OIDC_JWKS_HTTP = os.environ.get("N2SF_OIDC_JWKS_HTTP", "0") == "1"  # 경계 내부 http JWKS 를 받을 때만 1(지문 고정 필수)
+OIDC_JWKS_PINS = os.environ.get("N2SF_OIDC_JWKS_PINS", "")  # RFC 7638 JWK 지문(쉼표 구분)
+# 단말 토큰(R2-H1). 단말은 발급자 열쇠를 갖지 않는다. 토큰은 단말 밖(호스트·관리 쪽, lab.tools.token)에서 발급해
+# 실행 때 환경 변수로만 넘긴다. 역할별: 사용자, 사용자+실험자, 관리자, 같은 계정 관리자(승인자=작성자 거부 확인용).
+# 값은 쓸 때 읽는다(lab.terminal.client.access_token).
+TOKEN_ENV = {"user": "N2SF_TOKEN", "experimenter": "N2SF_TOKEN_EXPERIMENTER", "admin": "N2SF_TOKEN_ADMIN", "admin-author": "N2SF_TOKEN_ADMIN_AUTHOR"}
+TOKEN_FILE = os.environ.get("N2SF_TOKEN_FILE", "")  # {역할: 토큰} JSON 파일(마운트한 토큰 파일). 환경 변수가 우선
+# 재전송 장부(텔레메트리 서명, 반입·노드 nonce, core→egress 봉투, control 위임)를 두는 쓰기 폴더(R2-L1).
+# 비우면 재시작 울타리: 기동 전에 발급·전송한 값은 받지 않는다.
+RUNTIME_DIR = os.environ.get("N2SF_RUNTIME_DIR", "")
 
 EXT_MODEL, INT_MODEL = "ext-ai", "int-ai"
 EXT_DEST, INT_DEST = "ext-ai", "int-ai"
@@ -49,3 +57,5 @@ SHARED_BOUNDARY_KID = "bnd-2026-12"
 SHARED_BOUNDARY_KEY_FILE = "boundary_shared_signing.json"  # core/keys/
 SHARED_BOUNDARY_RING_FILE = "boundary_shared_ring.json"  # egress/rings/, node/
 EGRESS_SIGNATURE_HEADER = "x-n2sf-envelope-signature"
+ENVELOPE_WINDOW = 30  # core→egress 봉투의 신선도 창(초, R2-L2)
+STORE_KEY_FILE = "store_key.json"  # core/keys/: 판정 기록·확인서 보관 저장 시 암호화 열쇠(R1-M13)

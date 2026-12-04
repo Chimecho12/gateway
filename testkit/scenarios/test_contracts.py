@@ -13,6 +13,7 @@ import ast
 import copy
 import json
 import secrets
+import sys
 import time
 from pathlib import Path
 
@@ -20,6 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.common import codes as code_table
+from backend.common import delegation
 from backend.common.binding import body_digest
 from backend.common.grade import Grade
 from backend.common.policy import PolicyError, load_bundle, sign_bundle
@@ -51,8 +53,8 @@ def test_ct01_schema_versions_are_published():
     v = versions()
     assert v["dlp_request"] == "1.1" and v["dlp_response"] == "1.1"
     assert v["internal_certificate"] == "3" and v["external_certificate"] == "2"
-    assert v["node_evidence"] == "1" and v["telemetry_event"] == "1"
-    assert v["policy_bundle"] == "2" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "2"
+    assert v["node_evidence"] == "1" and v["telemetry_event"] == "2"
+    assert v["policy_bundle"] == "3" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "2"
 
 
 def test_ct02_code_dictionary_fills_only_confirmed_controls():
@@ -122,9 +124,65 @@ def test_ma06_gateway_has_no_grade_decision_logic():
             if isinstance(node, ast.Attribute):
                 assert node.attr not in {"highest", "UNRESOLVED_DEFAULT"}, path
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"min", "max"}:
-                if path.name == "session.py" and ast.unparse(node) == "max(self._floor.get(session_key, Grade.O), grade)":
-                    continue  # 이미 집행한 세션 하한의 단조 저장
+                # 예외 없음(R2-M6): 세션 하한도 dlp-svc 요청 등급을 대입한다
                 assert not {"grade", "aggregate_grade", "Grade"} & {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}, path
+    assert _dynamic_bypasses(ROOT / "backend" / "gateway") == []
+
+
+DYNAMIC_BUILTINS = {"__import__", "exec", "eval", "compile"}  # 이름으로 부를 때
+DYNAMIC_IMPORTERS = {"import_module", "spec_from_file_location", "find_spec", "load_module", "module_from_spec"}  # 어디서 부르든
+BANNED_ATTRS = {"highest", "UNRESOLVED_DEFAULT"}
+
+
+def _dynamic_bypasses(pkg_dir: Path) -> list[str]:
+    """정적 import 검사를 돌아가는 길(R2-M6): importlib·__import__·exec 계열, sys.modules, 금지 이름을 문자열로 꺼내는 getattr,
+    'backend.dlp'·'backend/dlp' 를 담은 문자열 상수."""
+    found: list[str] = []
+    for path in pkg_dir.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        rel = path.relative_to(ROOT).as_posix()
+        docstrings = {id(n.body[0].value) for n in ast.walk(tree)
+                      if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                      and n.body and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [a.name for a in node.names] + ([node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+                if any(n == "importlib" or n.startswith("importlib.") or n == "runpy" for n in names):
+                    found.append(f"{rel}: importlib/runpy import")
+            elif isinstance(node, ast.Call):
+                f = node.func
+                name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+                if name in DYNAMIC_IMPORTERS or (isinstance(f, ast.Name) and name in DYNAMIC_BUILTINS):
+                    found.append(f"{rel}: {name}()")
+                if name in {"getattr", "hasattr", "setattr"} and len(node.args) >= 2:
+                    arg = node.args[1]
+                    if not isinstance(arg, ast.Constant):
+                        found.append(f"{rel}: getattr 이름이 상수가 아님")
+                    elif arg.value in BANNED_ATTRS:
+                        found.append(f"{rel}: getattr {arg.value}")
+            elif isinstance(node, ast.Attribute) and node.attr == "modules" and isinstance(node.value, ast.Name) and node.value.id == "sys":
+                found.append(f"{rel}: sys.modules")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+                v = node.value.replace("\\", "/")
+                if "backend.dlp" in v or "backend/dlp" in v:
+                    found.append(f"{rel}: 문자열 {v[:40]}")
+    return found
+
+
+def test_ma06b_static_check_catches_dynamic_import_bypass(tmp_path, monkeypatch):
+    """보강한 정적 검사가 실제로 우회 형태를 잡는지(검사 자체의 시험)."""
+    pkg = tmp_path / "gw"
+    pkg.mkdir()
+    (pkg / "a.py").write_text("import importlib\nm = importlib.import_module('backend.' + 'dlp')\n", encoding="utf-8")
+    (pkg / "b.py").write_text("from backend.common import grade\nf = getattr(grade, 'highest')\n", encoding="utf-8")
+    (pkg / "c.py").write_text("m = __import__('backend.dlp.judge')\n", encoding="utf-8")
+    (pkg / "d.py").write_text("import sys\nx = sys.modules\nname = 'high' + 'est'\ny = getattr(x, name)\n", encoding="utf-8")
+    (pkg / "ok.py").write_text("x = getattr(object(), 'c_salt_hex', None)\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    found = _dynamic_bypasses(pkg)
+    for name in ("a.py", "b.py", "c.py", "d.py"):
+        assert any(f.startswith(f"gw/{name}") for f in found), (name, found)
+    assert not any(f.startswith("gw/ok.py") for f in found), found
 
 
 def test_ma06_dlp_and_node_boundaries():
@@ -258,7 +316,11 @@ def test_api01_core_endpoints_and_verdict_api(state, tmp_path, monkeypatch):
     token = issuer.mint(issuer.load_private(state / "issuer"), "user-001")
     headers = {"authorization": f"Bearer {token}", "x-n2sf-terminal-id": "TERM-LAB-001"}
     admin_token = issuer.mint(issuer.load_private(state / "issuer"), "admin-001", ["n2sf-admin"])
-    admin = {"authorization": f"Bearer {admin_token}"}
+    deleg_key = load_signing_key(state / "control" / "keys" / delegation.KEY_FILE)
+
+    def admin() -> dict:
+        """control 이 관리자 토큰을 검증한 뒤 보내는 위임 주장(R2-L3). 1회용이라 요청마다 새로 만든다."""
+        return {delegation.HEADER: delegation.issue(deleg_key, "ab" * 8)}
 
     def summary(session):
         return client.request("TPL-SUMMARY-01", session, model="ext-ai").slot("length", "3문장").slot("lang", "한국어로")
@@ -280,19 +342,22 @@ def test_api01_core_endpoints_and_verdict_api(state, tmp_path, monkeypatch):
         ref = body["n2sf"]["request_ref"]
         for url in ("/v1/verdicts", f"/v1/verdicts/{ref}"):
             assert tc.get(url).status_code == 401
-            assert tc.get(url, headers=headers).status_code == 403
+            assert tc.get(url, headers=headers).status_code == 401  # 사용자 토큰
+            assert tc.get(url, headers={"authorization": f"Bearer {admin_token}"}).status_code == 401  # 관리자 토큰 원본도 core 는 받지 않는다
             assert tc.get(url, headers={"authorization": "Bearer invalid"}).status_code == 401
-        assert tc.get("/audit", headers=admin).status_code == 404
-        listing = tc.get("/v1/verdicts", headers=admin).json()
+        assert tc.get("/audit", headers=admin()).status_code == 404
+        listing = tc.get("/v1/verdicts", headers=admin()).json()
         assert listing["record_version"] == "2" and listing["count"] == 3
         assert [r["action"] for r in listing["records"]] == ["PASS", "BLOCK", "BLOCK"]
         for r in listing["records"]:
             assert schema_errors("verdict_record", r) == []
-        assert tc.get("/v1/verdicts", params={"action": "BLOCK", "code": "B-GRD"}, headers=admin).json()["count"] == 1
-        saved = tc.get(f"/v1/verdicts/{ref}", headers=admin).json()
+        assert tc.get("/v1/verdicts", params={"action": "BLOCK", "code": "B-GRD"}, headers=admin()).json()["count"] == 1
+        saved = tc.get(f"/v1/verdicts/{ref}", headers=admin()).json()
         assert saved["cert_hash"]
-        assert tc.get("/v1/verdicts/" + "0" * 64, headers=admin).status_code == 404
-        cert = json.loads((tmp_path / "audit" / "certificates.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        assert tc.get("/v1/verdicts/" + "0" * 64, headers=admin()).status_code == 404
+        raw = (tmp_path / "audit" / "certificates.jsonl").read_text(encoding="utf-8")
+        assert "일정 위주로" not in raw and saved["cert_hash"] not in raw  # 저장 시 암호화(R1-M13)
+        cert = core_app.runtime.store.rows("certificates.jsonl")[-1]
         assert cert["dlp"]["reason"] == saved["detail"]["dlp"]["reason"] == "NONE"
         assert cert["dlp"]["defaults_used"] == saved["defaults_used"]
         assert cert["dlp"]["engines"] == saved["detail"]["dlp"]["engines"]

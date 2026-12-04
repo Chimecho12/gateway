@@ -3,17 +3,17 @@
   BundleWatcher         서명된 정책 묶음 파일을 수정 시각으로 보고 다시 읽는다. 서명이 맞지 않으면 이전 묶음을 그대로 쓴다
                         (E06 과 같은 원칙: 검증되지 않은 정책은 적용하지 않는다). 파일이 없으면 기동 때 묶음을 쓴다.
   append_status_locked  상태 파일(정지·재개 기록) 갱신을 잠금 파일로 한 번에 하나씩 한다(pathmon·control 이 함께 쓴다).
+                        잠금은 backend.common.filelock(소유 토큰·fsync). 오래 놓지 않은 잠금은 회수하되, 회수당한 쪽은
+                        교체 직전에 소유를 다시 확인하고 쓰지 않는다(R1-L7).
 실험 정책 판(ohttp_required, ohttp_only 등)은 lab/tools/policy.py 가 정책 서명 키로 서명해 N2SF_POLICY_LIVE_DIR 에 쓴다.
 """
 from __future__ import annotations
 
 import json
 import logging
-import os
-import time
-from contextlib import contextmanager
 from pathlib import Path
 
+from .filelock import locked
 from .policy import PolicyBundle, append_status, load_bundle
 from .signing import KeyRing
 
@@ -56,32 +56,9 @@ class BundleWatcher:
         return self._bundle
 
 
-@contextmanager
-def status_lock(path: Path, timeout: float = 5.0, stale: float = 10.0):
-    lock = path.with_name(path.name + ".lock")
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.close(fd)
-            break
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > stale:
-                    lock.unlink(missing_ok=True)
-                    continue
-            except FileNotFoundError:
-                continue
-            if time.monotonic() > deadline:
-                raise TimeoutError("상태 파일 잠금 시간 초과") from None
-            time.sleep(0.02)
-    try:
-        yield
-    finally:
-        lock.unlink(missing_ok=True)
+STATUS_LOCK_STALE = 10.0  # 이보다 오래 놓지 않은 잠금은 회수한다(회수당한 쓰기는 버려진다)
 
 
-def append_status_locked(path: Path, **kw) -> dict:
-    with status_lock(path):
-        return append_status(path, **kw)
+def append_status_locked(path: Path, *, stale: float = STATUS_LOCK_STALE, **kw) -> dict:
+    with locked(path, timeout=5.0, stale=stale) as lock:
+        return append_status(path, still_held=lock.still_held, **kw)

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BANNED_PHRASES } from "../shared/claims";
+import { overclaims } from "../shared/claims";
 import { DICTIONARY } from "../shared/codes";
 
 const FRONTEND = resolve(import.meta.dirname, "..");
@@ -35,7 +35,15 @@ describe("주장 수위", () => {
   it("화면 소스에 근거를 넘는 표현이 없다", () => {
     const files = ["shared", "admin", "pathctl"].flatMap((d) => walk(join(FRONTEND, d))).filter((p) => !p.endsWith("claims.ts"));
     expect(files.length).toBeGreaterThan(20);
-    const hits = files.flatMap((p) => BANNED_PHRASES.filter((w) => readFileSync(p, "utf-8").includes(w)).map((w) => `${p}: ${w}`));
+    const hits = files.flatMap((p) => overclaims(readFileSync(p, "utf-8")).map((w) => `${p}: ${w}`));
     expect(hits).toEqual([]);
+  });
+
+  it("변형 표현도 정규식으로 잡는다", () => {
+    expect(overclaims("요청을 막아 준다")).not.toEqual([]);
+    expect(overclaims("기밀성을 보장한다")).not.toEqual([]);
+    expect(overclaims("완벽하게 숨긴다")).not.toEqual([]);
+    expect(overclaims("전부 탐지")).not.toEqual([]);
+    expect(overclaims("보장하지 않는다")).toEqual([]);
   });
 });

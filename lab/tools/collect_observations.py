@@ -6,7 +6,7 @@ relay·node 가 남긴 관측 기록(JSONL, backend.common.observation v1)을 �
   VM 모드    python -m lab.tools.collect_observations --mode vm --ssh relay=2234 --ssh node=2235 \
                --ssh-user n2sflab --remote-path n2sf-lab/state/obs --control http://192.168.60.10:8087
 올린 자료는 실험자 전용 자원이며 control 이 "실제 운영에서는 볼 수 없음" 배너와 함께 따로 보여 준다.
-control 은 관리자 역할 토큰을 요구한다: --token 또는 N2SF_TOKEN(Keycloak 관리자 토큰), 없으면 시험 발급자(state/issuer)로 만든다.
+control 은 관리자 역할 토큰을 요구한다: --token 또는 N2SF_TOKEN_ADMIN(Keycloak 관리자 토큰), 없으면 호스트의 시험 발급자(state/issuer, lab.tools.token)로 만든다.
 """
 from __future__ import annotations
 
@@ -51,11 +51,12 @@ def ssh_records(host_port: str, user: str, host: str, remote: str, key: str | No
 
 
 def admin_token(explicit: str | None, issuer_state: Path) -> str:
+    """관리자 토큰. 이 수집기는 호스트(관리 쪽) 도구라 시험 발급자 열쇠로 만들 수 있다(단말에는 열쇠가 없다)."""
     if explicit:
         return explicit
-    from lab.tools import issuer
+    from lab.tools import token
 
-    return issuer.mint(issuer.load_private(issuer_state), "admin-001", ["n2sf-admin"])
+    return token.mint_kind(token.issuer.load_private(issuer_state), "admin")
 
 
 def upload(control: str, records: list[dict], token: str, batch: int = 200) -> tuple[int, int]:
@@ -81,7 +82,7 @@ def main() -> None:
     ap.add_argument("--ssh-key", default=None)
     ap.add_argument("--remote-path", default="n2sf-lab/state/obs")  # 홈 기준. deploy/vm/{relay,node} 의 ./state/obs
     ap.add_argument("--control", default="http://127.0.0.1:8087")
-    ap.add_argument("--token", default=os.environ.get("N2SF_TOKEN"), help="관리자 역할 토큰(없으면 --issuer-state 로 시험 토큰)")
+    ap.add_argument("--token", default=os.environ.get("N2SF_TOKEN_ADMIN"), help="관리자 역할 토큰(없으면 --issuer-state 로 시험 토큰)")
     ap.add_argument("--issuer-state", default="state/issuer")
     a = ap.parse_args()
     if a.mode == "local":

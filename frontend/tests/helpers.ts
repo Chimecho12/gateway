@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import { setToken } from "../shared/auth";
 import actions from "./fixtures/actions.json";
 import approvals from "./fixtures/approvals.json";
+import delivery from "./fixtures/delivery.json";
 import experiments from "./fixtures/experiments.json";
 import flow from "./fixtures/flow.json";
 import observations from "./fixtures/observations.json";
@@ -14,7 +15,7 @@ import trace from "./fixtures/trace.json";
 import verdict from "./fixtures/verdict.json";
 import verdicts from "./fixtures/verdicts.json";
 
-export const FIXTURES = { actions, approvals, experiments, flow, observations, ohttp, policy, requests, rules, trace, verdict, verdicts };
+export const FIXTURES = { actions, approvals, delivery, experiments, flow, observations, ohttp, policy, requests, rules, trace, verdict, verdicts };
 
 /** 서명 검증은 control 이 하므로 화면 시험에서는 형식만 맞는 토큰을 쓴다. */
 export const TEST_TOKEN = [
@@ -43,6 +44,7 @@ export function mockFetch(extra?: Handler): Call[] {
   const routes: Record<string, unknown> = {
     "/v1/pathmon/flow": flow,
     "/v1/pathmon/ohttp": ohttp,
+    "/v1/pathmon/delivery": delivery,
     "/v1/pathmon/rules": rules,
     "/v1/pathmon/actions": actions,
     "/v1/approvals": approvals,

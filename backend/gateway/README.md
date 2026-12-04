@@ -60,6 +60,11 @@ N2SF_STATE=state/egress N2SF_RELAY_URL=http://127.0.0.1:8082 N2SF_PATHMON_URL=ht
 | `N2SF_DLP_URL`, `N2SF_DLP_TIMEOUT_MS` | dlp-svc 주소와 제한 시간(기본 2000) |
 | `N2SF_PATHMON_URL` | 비우면 텔레메트리를 보내지 않는다 |
 | `N2SF_POLICY_LIVE_DIR` | 운영 중 정책(실험 정책 판, 정지·재개 상태). 서명이 틀리면 이전 판 유지 |
-| `N2SF_OIDC_ISSUER`, `N2SF_OIDC_AUDIENCE`, `N2SF_OIDC_JWKS_URL` | 실제 Keycloak 으로 바꿀 때만. 비우면 시험 발급자 |
+| `N2SF_OIDC_ISSUER`, `N2SF_OIDC_AUDIENCE`, `N2SF_OIDC_JWKS_URL` | 실제 Keycloak 으로 바꿀 때만. 비우면 시험 발급자. JWKS URL 은 https 만 받는다 |
+| `N2SF_OIDC_JWKS_HTTP`, `N2SF_OIDC_JWKS_PINS` | 내부망 http 로 JWKS 를 받을 때만: `N2SF_OIDC_JWKS_HTTP=1` 과 RFC 7638 열쇠 지문(쉼표 구분)을 함께 줘야 한다. 지문이 없으면 기동하지 않고, 지문에 없는 열쇠는 버린다(R1-L9) |
+| `N2SF_RUNTIME_DIR` | 재전송 장부(텔레메트리·반입 nonce·봉투·위임)를 파일로 남기는 곳. 비우면 기동 시각 이전 값을 거부하는 울타리로 동작(R2-L1) |
+| `N2SF_GUARD_CHECKS` | egress 송신 검사 목록. path 는 항상 맨 앞, idn 은 맨 뒤. 비었거나 모르는 이름이면 egress 가 기동하지 않는다(R2-M3) |
+
+판정 기록·내부 확인서·c_salt 는 core 상태 폴더의 `keys/store_key.json`(AES-256-GCM, provision 이 만든다)으로 행마다 암호화해 쓴다. 판 1 평문 기록은 읽기만 한다. 운영에서는 이와 별도로 호스트 암호화 볼륨(gocryptfs 등)을 권장한다. 관리자 조회(/v1/verdicts)는 control 이 보낸 위임 주장(`x-n2sf-delegation`, CTL-DELEG-01 서명, 30초, 1회용)만 받는다(R2-L3).
 
 시험: `testkit/scenarios/test_gateway_core.py`, `test_manifest_scenarios.py`, `test_import_judge.py`, `test_ohttp.py`, `test_path_control.py`. 회귀: `bash scripts/suite.sh local`.

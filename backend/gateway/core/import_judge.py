@@ -24,6 +24,7 @@ from backend.common import xcert
 from backend.common.binding import EVIDENCE_FIELD, certificate_hash, response_digest
 from backend.common.canonical import hash_obj
 from backend.common.policy import Destination
+from backend.common.replay import ReplayLedger
 from backend.common.schema import errors as schema_errors
 from backend.common.signing import KeyRing, verify_detached
 
@@ -74,20 +75,21 @@ class SentContext:
 
 
 class NonceLedger:
-    """반입 쪽 nonce 사용 기록. 시한이 지난 번호는 어차피 5단계 시한 검사로 거부되므로 지운다."""
+    """반입 쪽 nonce 사용 기록. 시한이 지난 번호는 어차피 5단계 시한 검사로 거부되므로 지운다.
 
-    def __init__(self, clock: Callable[[], float] = time.time) -> None:
-        self._used: dict[str, int] = {}
+    공용 재전송 장부(backend.common.replay)를 쓴다. 서비스는 쓰기 폴더(N2SF_RUNTIME_DIR)의 파일 장부를 주어
+    재시작에도 같은 nonce 를 다시 받지 않는다(R2-L1). 파일이 없으면 재시작 울타리로 기동 전에 발급한 확인서의
+    nonce 를 받지 않는다. 장부를 주지 않으면 메모리 장부다(시험)."""
+
+    def __init__(self, clock: Callable[[], float] = time.time, ledger: ReplayLedger | None = None) -> None:
         self._clock = clock
+        self._ledger = ledger if ledger is not None else ReplayLedger(clock=clock)
 
-    def consume(self, nonce: str, deadline: int) -> bool:
-        now = int(self._clock())
-        for n in [n for n, d in self._used.items() if d < now]:
-            del self._used[n]
-        if nonce in self._used:
-            return False
-        self._used[nonce] = deadline
-        return True
+    def consume(self, nonce: str, deadline: int, issued_at: float | None = None) -> bool:
+        return self._ledger.consume(nonce, at=self._clock() if issued_at is None else issued_at, expires_at=deadline)
+
+    def stats(self) -> dict:
+        return self._ledger.stats()
 
 
 @dataclass
@@ -142,7 +144,7 @@ class ImportJudge:
         # 5 nonce·시한
         processed = int(evidence["processed_at"])
         in_window = sent.issued_at - self.skew_seconds <= processed <= sent.expires_at + self.skew_seconds
-        if evidence["nonce"] != sent.nonce or not in_window or not self.nonces.consume(evidence["nonce"], sent.expires_at + self.skew_seconds):
+        if evidence["nonce"] != sent.nonce or not in_window or not self.nonces.consume(evidence["nonce"], sent.expires_at + self.skew_seconds, sent.issued_at):
             return 5, evidence
         # 6 응답 해시
         if response_digest(payload) != evidence["response_digest"]:  # type: ignore[arg-type]

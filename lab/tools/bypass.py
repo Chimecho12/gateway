@@ -7,8 +7,7 @@ from __future__ import annotations
 
 import sys
 
-import httpx
-
+from backend.common import http as safe_http
 from lab import config
 
 
@@ -19,7 +18,7 @@ def main() -> None:
         "salt": "00",
         "body": {"model": config.EXT_MODEL, "messages": [{"role": "user", "content": "검사를 거치지 않은 요청"}]},
     }
-    r = httpx.post(f"{config.NODE_URL}/plain", json=forged, timeout=config.HTTP_TIMEOUT)
+    r = safe_http.post(f"{config.NODE_URL}/plain", json=forged, timeout=config.HTTP_TIMEOUT)
     code = r.json().get("error", {}).get("code")
     print(f"[C08] 게이트웨이를 거치지 않은 직접 요청\n  노드 응답 : HTTP {r.status_code}, 코드 {code}")
     ok = r.status_code == 403 and code == "N-SIG"

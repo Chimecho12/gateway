@@ -9,6 +9,9 @@
   python -m lab.terminal.attack pc01                        정책 ohttp_required 에서 평문 → B-PTH, 판정 기록·관제 경보의 정책 버전 확인
   python -m lab.terminal.attack table --out docs/path_comparison.md
 결과 한 줄씩을 .run/attacks/results.jsonl 에 남긴다(표 만들기용, 원문 없음).
+토큰은 단말 밖에서 발급해 환경 변수로만 받는다(R2-H1): N2SF_TOKEN(사용자), N2SF_TOKEN_EXPERIMENTER(경로 ①·②),
+N2SF_TOKEN_ADMIN(control 읽기·승인), N2SF_TOKEN_ADMIN_AUTHOR(같은 계정 승인 거부 확인). 없으면 분명한 오류로 끝낸다.
+PC01 경보는 사용자 참조값별로 창마다 한 번만 발화하므로(R2-L6) 이 요청이 묶였으면 경보의 last_request_ref 로 확인한다.
 """
 from __future__ import annotations
 
@@ -19,14 +22,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
-
-from backend.common.oidc import EXPERIMENTER_ROLE
-
+from backend.common import http as safe_http
 from lab import config
-from lab.terminal.client import Reply, Terminal
+from lab.terminal.client import MissingToken, Reply, Terminal, access_token
 from lab.terminal.scenarios import _summary
-from lab.tools import issuer
 
 RESULTS = Path(".run") / "attacks" / "results.jsonl"
 
@@ -69,19 +68,11 @@ def _matches(reply: Reply, action: str, codes: tuple[str, ...]) -> bool:
     return reply.action == action and all(c in reply.codes for c in codes)
 
 
-def _issuer_state() -> Path:
-    return Path(config.ISSUER_STATE) if config.ISSUER_STATE else config.STATE_DIR.parent / "issuer"
-
-
-def _token(sub: str, *roles: str) -> str:
-    return issuer.mint(issuer.load_private(_issuer_state()), sub, roles)
-
-
 def _send(body: dict, path: str) -> tuple[Reply, str | None, str | None]:
     """(판정, request_ref, policy_version). request_ref 는 기관 HMAC 참조값이다."""
-    roles = ("n2sf-user",) if path == "ohttp" else ("n2sf-user", EXPERIMENTER_ROLE)
-    headers = {"x-n2sf-transport": path, "x-n2sf-terminal-id": config.TERMINAL_ID, "authorization": f"Bearer {_token('user-001', *roles)}"}
-    r = httpx.post(f"{config.CORE_URL}/v1/chat/completions", headers=headers, json=body, timeout=config.HTTP_TIMEOUT)
+    token = access_token("user" if path == "ohttp" else "experimenter")
+    headers = {"x-n2sf-transport": path, "x-n2sf-terminal-id": config.TERMINAL_ID, "authorization": f"Bearer {token}"}
+    r = safe_http.call("POST", f"{config.CORE_URL}/v1/chat/completions", headers=headers, json=body, timeout=config.HTTP_TIMEOUT)
     data = r.json()
     n = data.get("n2sf", {})
     content = data["choices"][0]["message"]["content"] if data.get("choices") else None
@@ -109,9 +100,9 @@ def send(aid: str, path: str, tag: str | None) -> bool:
     return ok
 
 
-def _control(method: str, path: str, token: str | None = None, body: dict | None = None) -> httpx.Response:
-    headers = {"authorization": f"Bearer {token or _token('admin-001', 'n2sf-admin')}"}  # 읽기는 관리자 토큰
-    return httpx.request(method, f"{config.CONTROL_URL or 'http://127.0.0.1:8087'}{path}", headers=headers, json=body, timeout=10.0)
+def _control(method: str, path: str, token: str | None = None, body: dict | None = None) -> safe_http.BoundedResponse:
+    headers = {"authorization": f"Bearer {token or access_token('admin')}"}  # 읽기는 관리자 토큰
+    return safe_http.call(method, f"{config.CONTROL_URL or 'http://127.0.0.1:8087'}{path}", headers=headers, json=body, timeout=10.0)
 
 
 def dest_status(dest: str) -> str | None:
@@ -131,14 +122,14 @@ def wait(dest: str, status: str, timeout: float = 8.0) -> bool:
 
 
 def resume(dest: str) -> bool:
-    author, approver = _token("user-001", "n2sf-user"), _token("admin-001", "n2sf-admin")
+    author, approver = access_token("user"), access_token("admin")
     r = _control("POST", f"/v1/destinations/{dest}/resume", author, {"reason": "노드 정상화 확인"})
     if r.status_code != 202:
         print(f"재개 요청 실패: {r.status_code} {r.text}")
         return False
     pid = r.json()["proposal_id"]
     same = _control("POST", f"/v1/approvals/{pid}/approve", author)
-    same_admin = _control("POST", f"/v1/approvals/{pid}/approve", _token("user-001", "n2sf-admin"))  # 같은 계정은 역할이 달라도 거부
+    same_admin = _control("POST", f"/v1/approvals/{pid}/approve", access_token("admin-author"))  # 같은 계정은 역할이 달라도 거부
     ok = _control("POST", f"/v1/approvals/{pid}/approve", approver)
     print(f"재개 요청 #{pid}: 작성자(일반 역할) 승인 {same.status_code}, 작성자(관리자 역할) 승인 {same_admin.status_code} "
           f"{same_admin.json().get('error', {}).get('code')}, 다른 관리자 승인 {ok.status_code} 서명 키 {ok.json().get('signature_key_id')}")
@@ -152,7 +143,7 @@ def pc01() -> bool:
     hit = None
     for _ in range(25):
         alerts = _control("GET", "/v1/pathmon/alerts").json().get("alerts", [])
-        hit = next((a for a in alerts if a["rule_id"] == "PC01" and a["request_ref"] == ref), None)
+        hit = next((a for a in alerts if a["rule_id"] == "PC01" and ref in (a["request_ref"], a.get("last_request_ref"))), None)
         if hit:
             break
         time.sleep(0.2)
@@ -215,14 +206,18 @@ def main() -> None:
     tb = sub.add_parser("table")
     tb.add_argument("--out", default="docs/path_comparison.md")
     a = ap.parse_args()
-    if a.cmd == "send":
-        sys.exit(0 if send(a.aid, a.path, a.tag) else 1)
-    if a.cmd == "wait":
-        sys.exit(0 if wait(a.dest, a.status) else 1)
-    if a.cmd == "resume":
-        sys.exit(0 if resume(a.dest) else 1)
-    if a.cmd == "pc01":
-        sys.exit(0 if pc01() else 1)
+    try:
+        if a.cmd == "send":
+            sys.exit(0 if send(a.aid, a.path, a.tag) else 1)
+        if a.cmd == "wait":
+            sys.exit(0 if wait(a.dest, a.status) else 1)
+        if a.cmd == "resume":
+            sys.exit(0 if resume(a.dest) else 1)
+        if a.cmd == "pc01":
+            sys.exit(0 if pc01() else 1)
+    except MissingToken as exc:
+        print(f"토큰 없음: {exc}", file=sys.stderr)
+        sys.exit(2)
     table(Path(a.out))
 
 

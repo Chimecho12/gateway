@@ -5,9 +5,11 @@ core 가 넘긴 봉투만 다룬다. 등록부·기준집·서명 키에는 접�
   ohttp       ③ OHTTP + 게이트웨이(기본): 외부용 확인서를 캡슐 안 헤더 n2sf-certificate 하나에 넣어 OHTTP 로 봉인해 릴레이로 보낸다
   ohttp-only  ② OHTTP 단독(실험 정책): 확인서 없이 봉인해 보낸다(core 가 실험 정책을 확인한 뒤에만 온다)
   plain       ① 평문 중계(비교용): 봉투를 그대로 릴레이로 보낸다(정책 transport.mode = plain_allowed 일 때만)
+봉투 인증(R2-L2): core 는 봉투에 전송 시각(sent_at, 정수 초)과 nonce(envelope_nonce)를 넣고 전체를 core·egress 공유 키로
+HMAC 한다. egress 는 서명, 신선도(ENVELOPE_WINDOW 초), nonce 재사용(재전송 장부)을 확인하고 하나라도 어긋나면 보내지 않는다(B-PTH).
 보내기 직전에 TransportGuard(backend/gateway/egress/guard)를 부르고, 코드가 나오거나 검사가 실패하면 보내지 않는다.
-식별 위생 검사(idn, B-IDN)는 N2SF_GUARD_CHECKS 와 무관하게 늘 부른다: 캡슐 안 헤더 허용 목록, 외부용 확인서 스키마,
-FR-CRT-04 금지 필드, 공용 경계 공개키 링(rings/boundary_shared_ring.json)으로 boundary_sig 검증.
+경로 검사(path)는 늘 첫 검사, 식별 위생 검사(idn, B-IDN)는 늘 마지막 검사다(N2SF_GUARD_CHECKS 와 무관, 비었거나 모르는 이름이면 기동 거부):
+캡슐 안 헤더 허용 목록, 외부용 확인서 스키마, FR-CRT-04 금지 필드, 공용 경계 공개키 링(rings/boundary_shared_ring.json)으로 boundary_sig 검증.
 정책 묶음은 N2SF_POLICY_LIVE_DIR 의 서명된 판을 수정 시각으로 다시 읽는다(서명이 틀리면 이전 판 유지).
 릴레이 응답은 backend.common.http 로 읽는다(압축 응답 거부, 크기 상한, 시간 제한).
 단계 이벤트(egress_sent, egress_failed)를 pathmon 으로 보낸다(없으면 버린다).
@@ -21,7 +23,7 @@ import time
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, Header
+from fastapi import Header
 from pydantic import BaseModel, Field
 
 from backend.common import http as safe_http
@@ -30,17 +32,17 @@ from backend.common.canonical import canonical_json, hmac_hex, sha256_hex
 from backend.common.policy import PolicyBundle, load_bundle
 from backend.common.policy_live import BUNDLE_FILE, BundleWatcher
 from backend.common import xcert
-from backend.gateway.egress.guard import CompositeGuard, IdentityHygieneCheck, TransportGuard, from_env, guarded_check
+from backend.common.service import make_app
+from backend.gateway.egress.guard import TransportGuard, from_env, guarded_check
 from backend.ohttp import bhttp
 from backend.ohttp.capsule import MEDIA_REQUEST, MEDIA_RESPONSE, OhttpError, seal_request
 from lab import config
-from lab.services.runtime import build_telemetry, load_egress_key
+from lab.services.runtime import build_telemetry, ledger, load_egress_key
 from lab.store import load_ring, read_json
 
-app = FastAPI(title="gateway-egress")
+app = make_app("gateway-egress")
 _parts: dict = {}
-guard: TransportGuard = from_env()
-identity_guard: TransportGuard = CompositeGuard([IdentityHygieneCheck()])  # 설정으로 끌 수 없다
+guard: TransportGuard = from_env()  # path 첫 검사·idn 마지막 검사 고정. 설정이 비었거나 모르는 이름이면 여기서 기동 거부
 RELAY_ID = "relay-lab-1"
 
 
@@ -56,6 +58,7 @@ def parts() -> dict:
         _parts["boundary_ring"] = load_ring(config.STATE_DIR / "rings" / config.SHARED_BOUNDARY_RING_FILE)
         _parts["core_key"] = load_egress_key(config.STATE_DIR)
         _parts["telemetry"] = build_telemetry(config.STATE_DIR, "egress")
+        _parts["envelopes"] = ledger("envelope")
     return _parts
 
 
@@ -71,6 +74,8 @@ class Envelope(BaseModel):
     dest_id: str | None = None
     certificate_profile: str = xcert.DEFAULT_PROFILE
     request_ref: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    sent_at: int | None = None  # core 가 보낸 시각(정수 초, 서명 안)
+    envelope_nonce: str | None = Field(default=None, pattern="^[0-9a-f]{32}$")
 
 
 def _result(status: int, payload: dict | None, code: str | None, resp_kind: str) -> dict:
@@ -102,13 +107,27 @@ async def healthz():
     p = parts()
     pol = policy()
     return {"ok": True, "key_config_bytes": len(p["key_config"]), "policy_version": pol.policy_version, "transport_mode": pol.transport.get("mode"),
-            "guard": getattr(guard, "names", None), "policy_rejected": p["watch"].rejected, "telemetry": p["telemetry"].stats()}
+            "guard": getattr(guard, "names", None), "policy_rejected": p["watch"].rejected, "telemetry": p["telemetry"].stats(),
+            "envelopes": p["envelopes"].stats()}
+
+
+def envelope_ok(env: Envelope, signature: str, now: float | None = None) -> bool:
+    """봉투 서명·신선도·nonce 재사용(R2-L2). 처음 보는 nonce 만 장부에 남긴다."""
+    p = parts()
+    expected = hmac_hex(p["core_key"], canonical_json(env.model_dump(exclude_unset=True)))
+    if not hmac.compare_digest(expected.encode("ascii"), signature.encode("utf-8")):
+        return False
+    if env.sent_at is None or env.envelope_nonce is None:
+        return False
+    now = time.time() if now is None else now
+    if abs(now - env.sent_at) > config.ENVELOPE_WINDOW:
+        return False
+    return p["envelopes"].consume(env.envelope_nonce, at=env.sent_at, expires_at=env.sent_at + 2 * config.ENVELOPE_WINDOW)
 
 
 @app.post("/send")
 async def send(env: Envelope, signature: str = Header(default="", alias=config.EGRESS_SIGNATURE_HEADER)):
-    expected = hmac_hex(parts()["core_key"], canonical_json(env.model_dump(exclude_unset=True)))
-    if not hmac.compare_digest(expected.encode("ascii"), signature.encode("utf-8")):
+    if not envelope_ok(env, signature):
         return _result(0, None, "B-PTH", "none")
     started = time.perf_counter()
     pol = policy()
@@ -126,8 +145,6 @@ async def _send(env: Envelope, pol: PolicyBundle) -> dict:
            "headers": header_names, "experiments": dict(pol.experiments), "certificate": env.certificate,
            "certificate_profile": env.certificate_profile, "salt_outside": env.salt is not None, "boundary_ring": p.get("boundary_ring")}
     code = await guarded_check(guard, ctx, p["key_config_sha256"], dict(pol.transport))
-    if code is None and "idn" not in (getattr(guard, "names", None) or []):
-        code = await guarded_check(identity_guard, ctx, p["key_config_sha256"], dict(pol.transport))
     if code is not None:
         return _result(0, None, code, "none")
     if env.transport == "ohttp-only" and (env.certificate is not None or env.salt is not None):

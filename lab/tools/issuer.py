@@ -4,9 +4,10 @@
 core 는 같은 발급자의 공개 JWKS 로만 검증하므로, 실제 Keycloak 으로 바꿀 때는
 N2SF_OIDC_ISSUER, N2SF_OIDC_AUDIENCE, N2SF_OIDC_JWKS_URL 만 바꾸면 된다.
 
-토큰 받기
+토큰 받기(호스트·관리 쪽에서만. 단말에는 이 열쇠를 두지 않는다, R2-H1)
   python -m lab.tools.issuer token --sub user-001 --role n2sf-user            (state/issuer 의 열쇠 사용)
   python -m lab.tools.issuer token --sub user-001 --role n2sf-user --ttl -60  (만료 토큰, AU01 시험)
+시나리오 역할별 토큰은 lab.tools.token 이 만든다.
 """
 from __future__ import annotations
 
@@ -45,6 +46,7 @@ def mint(
     issuer: str = ISSUER,
     audience: str = AUDIENCE,
     now: float | None = None,
+    extra: dict | None = None,
 ) -> str:
     iat = int(now if now is not None else time.time())
     claims = {
@@ -55,6 +57,7 @@ def mint(
         "exp": iat + ttl,
         "azp": "n2sf-terminal",
         "realm_access": {"roles": list(roles)},
+        **(extra or {}),
     }
     return jwt.encode(claims, jwt.PyJWK(private_jwk).key, algorithm=ALGORITHM, headers={"kid": private_jwk["kid"]})
 

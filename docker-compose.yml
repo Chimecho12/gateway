@@ -10,6 +10,9 @@
 # 운영 중 정책(실험 정책 판·정지/재개 상태)은 ./state/policy_live 를 core·egress(읽기), pathmon·control(쓰기)이 함께 붙인다.
 # relay·node 의 시험 관측 기록은 ./state/obs 에 남고, 호스트 수집기가 읽어 control 로 올린다(실제 운영에서는 볼 수 없음).
 # keycloak(ICAM 모사)은 --profile iam 일 때만 뜬다. 쓰지 않으면 core 는 provision 의 시험 발급자를 쓴다.
+# 시험 발급자 비밀 JWK(./state/issuer)는 어느 컨테이너에도 붙이지 않는다(R2-H1). 단말 토큰은 호스트에서 발급해
+# docker compose exec -e N2SF_TOKEN=... terminal ... 으로 실행 때만 넘긴다(scripts/tokens.sh).
+# 재전송 장부(R2-L1)는 ./state/runtime/<서비스> 를 /data/runtime 에 붙여 재시작에도 남긴다.
 name: n2sf-lab
 
 x-app: &app
@@ -22,12 +25,14 @@ x-oidc: &oidc
   N2SF_OIDC_AUDIENCE: "${N2SF_OIDC_AUDIENCE:-}"
   N2SF_OIDC_JWKS_URL: "${N2SF_OIDC_JWKS_URL:-}"
   N2SF_OIDC_ALGORITHMS: "${N2SF_OIDC_ALGORITHMS:-}"
+  N2SF_OIDC_JWKS_HTTP: "${N2SF_OIDC_JWKS_HTTP:-0}"   # 경계 내부 http JWKS(keycloak:8080)는 1 과 지문 고정이 모두 있을 때만
+  N2SF_OIDC_JWKS_PINS: "${N2SF_OIDC_JWKS_PINS:-}"   # RFC 7638 JWK 지문(쉼표 구분)
 
 services:
   terminal:
     <<: *app
     command: ["sleep", "infinity"]
-    volumes: ["./state/terminal:/state:ro", "./state/issuer:/issuer:ro"]  # issuer: 시험 발급자(실제 Keycloak 이면 N2SF_TOKEN 사용)
+    volumes: ["./state/terminal:/state:ro"]  # 발급자 열쇠 없음. 토큰은 실행 때 환경 변수로만(R2-H1)
     networks: [zone_a]
 
   gateway_core:
@@ -39,24 +44,27 @@ services:
       N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-http://pathmon:8086}"
       N2SF_POLICY_LIVE_DIR: /policy
       N2SF_OIDC_ALLOWED_ROLES: "${N2SF_OIDC_ALLOWED_ROLES:-}"
+      N2SF_RUNTIME_DIR: /data/runtime
     volumes:
       - "./state/core:/state:ro"
       - "./state/policy_live:/policy:ro"
-      - "${S_STORE:-./secure/s_plain}:/data/audit"
+      - "${S_STORE:-./secure/s_plain}:/data/audit"  # 판정 기록·확인서 보관(줄마다 AES-256-GCM 봉인, 호스트 암호화 볼륨 권장)
+      - "./state/runtime/core:/data/runtime"
     networks: [zone_a, zone_b]
 
   gateway_egress:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.egress_app:app", "--host", "0.0.0.0", "--port", "8081", "--log-level", "warning"]
-    environment: {N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-http://pathmon:8086}", N2SF_POLICY_LIVE_DIR: /policy, N2SF_GUARD_CHECKS: "${N2SF_GUARD_CHECKS:-path}"}
-    volumes: ["./state/egress:/state:ro", "./state/policy_live:/policy:ro"]
+    # N2SF_GUARD_CHECKS 가 비었거나 모르는 이름이면 기동하지 않는다(path 첫 검사·idn 마지막 검사는 늘 켜짐)
+    environment: {N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-http://pathmon:8086}", N2SF_POLICY_LIVE_DIR: /policy, N2SF_GUARD_CHECKS: "${N2SF_GUARD_CHECKS:-path}", N2SF_RUNTIME_DIR: /data/runtime}
+    volumes: ["./state/egress:/state:ro", "./state/policy_live:/policy:ro", "./state/runtime/egress:/data/runtime"]
     networks: [zone_b, relay_net]
 
   pathmon:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.pathmon_app:app", "--host", "0.0.0.0", "--port", "8086", "--log-level", "warning"]
-    environment: {N2SF_POLICY_LIVE_DIR: /policy}
-    volumes: ["./state/pathmon:/state:ro", "./state/policy_live:/policy"]
+    environment: {N2SF_POLICY_LIVE_DIR: /policy, N2SF_RUNTIME_DIR: /data/runtime, N2SF_CORE_URL: "http://gateway_core:8080", N2SF_EGRESS_URL: "http://gateway_egress:8081"}
+    volumes: ["./state/pathmon:/state:ro", "./state/policy_live:/policy", "./state/runtime/pathmon:/data/runtime"]
     networks: [zone_b]  # 경계 VM 내부망 전용. 읽기 API 는 control 이 관리망으로 중계한다
 
   control:
@@ -82,8 +90,8 @@ services:
   node_int:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.node_app:app", "--host", "0.0.0.0", "--port", "8084", "--log-level", "warning"]
-    environment: {N2SF_NODE_ROLE: "int"}
-    volumes: ["./state/node_int:/state:ro"]
+    environment: {N2SF_NODE_ROLE: "int", N2SF_RUNTIME_DIR: /data/runtime}
+    volumes: ["./state/node_int:/state:ro", "./state/runtime/node_int:/data/runtime"]
     networks: [zone_b]
 
   relay:
@@ -96,8 +104,8 @@ services:
   node:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.node_app:app", "--host", "0.0.0.0", "--port", "8083", "--log-level", "warning"]
-    environment: {N2SF_NODE_ROLE: "ext", N2SF_OBS_DIR: /obs, N2SF_OBSERVER_ID: node-ext}
-    volumes: ["./state/node:/state:ro", "./state/obs:/obs"]
+    environment: {N2SF_NODE_ROLE: "ext", N2SF_OBS_DIR: /obs, N2SF_OBSERVER_ID: node-ext, N2SF_RUNTIME_DIR: /data/runtime}
+    volumes: ["./state/node:/state:ro", "./state/obs:/obs", "./state/runtime/node:/data/runtime"]
     networks: [zone_c]
 
   keycloak:  # ICAM 모사(FR-LAB-01, EV01). 개발 모드, 버전·다이제스트 고정. 업무망(로그인)·경계 내부망(JWKS)에만 붙는다

@@ -133,6 +133,7 @@ export interface RuleRow {
   implemented: boolean;
   state: "idle" | "triggered" | "not_implemented";
   hits: number;
+  suppressed: number;
   last_ts: number | null;
   last_dest_id: string | null;
   last_code: string | null;
@@ -171,7 +172,29 @@ export interface ActionsView {
   }[];
 }
 
-/** GET /v1/pathmon/alerts */
+export type DropReason = "queue_full" | "network" | "rejected" | "urgent_failed";
+export type RejectReason = "signature" | "format" | "source" | "stale" | "replay";
+
+export interface EmitterStats {
+  url_set: boolean;
+  queued: number;
+  dropped: number;
+  dropped_by_reason: Record<DropReason, number>;
+  urgent_sent: number;
+  invalid: number;
+}
+
+/** GET /v1/pathmon/delivery: 텔레메트리 전달 상태(R2-M2). 발행기의 사유별 버림, 바로 보낸 정지 이벤트, 수신 거부 사유 */
+export interface DeliveryView {
+  emitters: Record<"core" | "egress", EmitterStats | null>;
+  receiver: {
+    rejected_by_reason: Record<RejectReason, number>;
+    ledger: { live: number; persistent: boolean; fence: boolean; refused: Record<string, number> };
+  };
+  collector: { accepted: number; rejected: number; requests: number };
+}
+
+/** GET /v1/pathmon/alerts. PC01 은 사용자 참조값별로 창마다 한 번 발화하고 묶인 건수를 count 에 센다(R2-L6) */
 export interface AlertsView {
   alerts: {
     rule_id: string;
@@ -183,6 +206,8 @@ export interface AlertsView {
     transport: TelemetryEvent["transport"];
     policy_version: string | null;
     ts: number;
+    count: number;
+    last_request_ref: string | null;
   }[];
 }
 

@@ -13,6 +13,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from backend.common.service import make_app
+
 from lab import config
 from lab.services.runtime import build_dlp
 
@@ -26,7 +28,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="dlp-svc", lifespan=lifespan)
+app = make_app("dlp-svc", lifespan=lifespan)  # 본문 상한 512KiB, 자동 문서 끔(R2-M5, R2-L5)
 
 
 @app.get("/healthz")

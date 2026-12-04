@@ -8,7 +8,7 @@ egress 가 보내기 직전에 `guarded_check` 로 부른다. 결과가 None(PAS
 | key | `KeyPinCheck` | B-KEY | 자리(12/7 뒤 본구현). 정책 `key_pins` 와 키 설정 해시·key_id 대조 |
 | idn | `IdentityHygieneCheck` | B-IDN | 구현(FR-CRT-03~09, 부록 9 C3). 캡슐 안 헤더 허용 목록은 `content-type` 과 확인서 운반 헤더 `n2sf-certificate` 뿐이다. 외부용 확인서 v2 가 스키마(DR-SCH-04)·시각 양자화·FR-CRT-04 금지 필드·공용 경계 공개키 링 서명에 맞지 않거나, 확인서 밖에 salt 가 있으면 보내지 않는다(B-IDN). 현행 확인서(O1 구성)는 서명된 실험 정책 `experiments.current_certificate` 이고 경로 ③ 일 때만 `n2sf-salt` 헤더와 내부 확인서를 허용 |
 
-`N2SF_GUARD_CHECKS` 의 기본은 path 다(`path,key,idn` 으로 늘린다). idn 은 설정과 무관하게 egress 가 늘 부른다(설정에 없으면 path 다음에 따로 부른다).
+path 는 설정과 무관하게 늘 첫 검사이고 idn 은 늘 마지막 검사다. `N2SF_GUARD_CHECKS` 는 그 사이에 더할 검사(key)를 고른다(기본 `path`, 늘리면 `path,key`). 값이 비었거나 모르는 이름이 있으면 egress 는 기동하지 않는다.
 평문(경로 ①)은 정책 묶음 `transport.mode = plain_allowed`(실험 정책)일 때만 허용되고, core 가 판정 기록의 certificate 단계 메모에 "실험 정책 plain_allowed" 를 남긴다.
 
 ## 인터페이스

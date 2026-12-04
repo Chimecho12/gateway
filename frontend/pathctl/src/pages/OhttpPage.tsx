@@ -1,10 +1,11 @@
 // OHTTP 상태(FR-PTH-04): key_id, KEM·KDF·AEAD 식별자(RFC 9180), 핀 상태, message/ohttp-req·res 건수, 비캡슐 응답 수.
+// 텔레메트리 전달(R2-M2): core·egress 발행기의 사유별 버림 건수, 바로 보낸 정지 이벤트 수, pathmon 의 사유별 거부 건수.
 import { DataTable } from "../../../shared/components/DataTable";
 import { PageHead } from "../../../shared/components/Shell";
 import { KeyValues, Loadable, Refresh } from "../../../shared/components/Status";
 import { CLAIMS } from "../../../shared/claims";
 import { shortRef } from "../../../shared/format";
-import type { OhttpView } from "../../../shared/types/api";
+import type { DeliveryView, DropReason, OhttpView, RejectReason } from "../../../shared/types/api";
 import { useApi } from "../../../shared/useApi";
 
 /** RFC 9180 7절 식별자 이름. 모르는 값은 그대로 보인다. */
@@ -18,6 +19,46 @@ const PIN: Record<string, { tone: string; label: string }> = {
 };
 
 type Pin = OhttpView["pins"][number];
+
+const DROP: Record<DropReason, string> = { queue_full: "큐 가득 참", network: "전송 실패", rejected: "수신 거부", urgent_failed: "정지 이벤트 전송 실패" };
+const REJECT: Record<RejectReason, string> = { signature: "서명", format: "형식", source: "출처", stale: "신선도", replay: "재전송" };
+
+export function DeliveryCard() {
+  const state = useApi<DeliveryView>("/v1/pathmon/delivery", 5000);
+  return (
+    <div className="card">
+      <h2>텔레메트리 전달</h2>
+      <p className="small muted">{CLAIMS.delivery}</p>
+      <Loadable state={state}>
+        {(d) => (
+          <>
+            <DataTable<[string, DeliveryView["emitters"]["core"]]>
+              rows={Object.entries(d.emitters) as [string, DeliveryView["emitters"]["core"]][]}
+              rowKey={([name]) => name}
+              empty="발행기 없음"
+              columns={[
+                { key: "n", header: "발행기", render: ([name]) => name },
+                { key: "d", header: "버림", render: ([name, e]) => <span data-testid={`dropped-${name}`}>{e ? e.dropped : "응답 없음"}</span> },
+                {
+                  key: "r",
+                  header: "사유별",
+                  render: ([, e]) =>
+                    e ? (Object.entries(e.dropped_by_reason) as [DropReason, number][]).map(([r, n]) => `${DROP[r] ?? r} ${n}`).join(" · ") : "-",
+                },
+                { key: "u", header: "바로 보낸 정지 이벤트", render: ([, e]) => (e ? e.urgent_sent : "-") },
+              ]}
+            />
+            <p className="small muted" data-testid="receiver-rejected">
+              pathmon 거부:{" "}
+              {(Object.entries(d.receiver.rejected_by_reason) as [RejectReason, number][]).map(([r, n]) => `${REJECT[r] ?? r} ${n}`).join(" · ")}
+              {" "}(재전송 장부 {d.receiver.ledger.persistent ? "파일" : d.receiver.ledger.fence ? "재시작 울타리" : "메모리"})
+            </p>
+          </>
+        )}
+      </Loadable>
+    </div>
+  );
+}
 
 export function OhttpPage() {
   const state = useApi<OhttpView>("/v1/pathmon/ohttp", 5000);
@@ -87,6 +128,7 @@ export function OhttpPage() {
           );
         }}
       </Loadable>
+      <DeliveryCard />
     </>
   );
 }

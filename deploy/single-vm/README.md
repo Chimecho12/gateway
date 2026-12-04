@@ -36,7 +36,7 @@ docker compose config --quiet && echo "single-vm 정상"
 docker compose --profile iam config --services        # keycloak 포함 10개
 docker compose ps --format '{{.Service}} {{.State}}'
 curl -s http://127.0.0.1:8087/healthz
-ADMIN=$(python3 -m lab.tools.issuer token --sub admin-001 --role n2sf-admin)   # Keycloak 이면 lab-admin 토큰
+ADMIN=$(python3 -m lab.tools.token --role admin)   # 호스트(관리 쪽)에서 발급. Keycloak 이면 lab-admin 토큰
 curl -s -H "authorization: Bearer $ADMIN" http://127.0.0.1:8087/v1/pathmon/ohttp   # kem 0x0020, kdf 0x0001, aead 0x0001
 curl -s -o /dev/null -w '%{http_code}
 ' http://127.0.0.1:8087/v1/policy          # 토큰 없으면 401

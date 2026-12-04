@@ -10,14 +10,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from backend.catalog.store import CatalogStore
+from backend.common import xcert
+from backend.common.delegation import RING_FILE as DELEGATION_RING_FILE
+from backend.common.delegation import DelegationVerifier
 from backend.common.policy import load_bundle
 from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
 from backend.common.refs import InstitutionRefs
+from backend.common.replay import ReplayLedger, ledger_for
+from backend.common.sealed import StoreKey
 from backend.common.telemetry import TelemetryEmitter
 from backend.gateway.core.auth import OidcConfig, TokenVerifier
 from backend.gateway.core.certificate import CertificateIssuer
 from backend.gateway.core.dlp_client import DlpHttpClient
-from backend.gateway.core.import_judge import ImportJudge
+from backend.gateway.core.import_judge import ImportJudge, NonceLedger
 from backend.gateway.core.labels.registry import RegistryStore
 from backend.gateway.core.labels.session import ResponseLedger, SessionStore
 from backend.gateway.core.pipeline import GatewayPipeline
@@ -35,6 +40,7 @@ class CoreRuntime:
     store: VerdictStore
     telemetry: TelemetryEmitter
     egress_key: bytes
+    delegation: DelegationVerifier | None = None
 
 
 def load_catalog(state: Path) -> CatalogStore:
@@ -57,6 +63,16 @@ def load_egress_key(state: Path) -> bytes:
     return key
 
 
+def ledger(name: str, fence_slack: int = 0) -> ReplayLedger:
+    """서비스 재전송 장부(R2-L1): N2SF_RUNTIME_DIR 이 있으면 파일 장부, 없으면 재시작 울타리."""
+    return ledger_for(config.RUNTIME_DIR or None, name, fence_slack=fence_slack)
+
+
+def load_store_key(state: Path) -> StoreKey:
+    """판정 기록·확인서 보관 저장 시 암호화 열쇠(core 상태 폴더에만). 없으면 기동하지 않는다."""
+    return StoreKey.from_record(read_json(state / "keys" / config.STORE_KEY_FILE))
+
+
 def build_telemetry(state: Path, source: str) -> TelemetryEmitter:
     key = load_event_keys(state)[source] if config.PATHMON_URL else None
     return TelemetryEmitter(config.PATHMON_URL, source, key=key)
@@ -77,6 +93,8 @@ def oidc_config(state: Path) -> OidcConfig:
         allowed_roles=_csv(config.OIDC_ALLOWED_ROLES) or tuple(local["allowed_roles"]),
         jwks_url=jwks_url,
         jwks=None if jwks_url else read_json(state / "oidc" / "jwks.json"),
+        jwks_pins=_csv(config.OIDC_JWKS_PINS),
+        jwks_allow_http=config.OIDC_JWKS_HTTP,
     )
 
 
@@ -90,7 +108,7 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
     status_path = (live or state / "policy") / STATUS_FILE
     watch = BundleWatcher(live / BUNDLE_FILE, policy_ring, bundle) if live else None
     policy = PolicyStore(bundle, policy_ring, status_path, watch)
-    store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR)
+    store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR, load_store_key(state))
     telemetry = build_telemetry(state, "core")
     pipeline = GatewayPipeline(
         catalog=catalog,
@@ -104,11 +122,13 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
                                  boundary_key=load_signing_key(state / "keys" / config.SHARED_BOUNDARY_KEY_FILE)),
         refs=refs,
         verifier=TokenVerifier(oidc_config(state)),
-        importer=ImportJudge(load_ring(state / "rings" / "nodes.json")),
+        importer=ImportJudge(load_ring(state / "rings" / "nodes.json"), NonceLedger(ledger=ledger("import-nonce", xcert.TIME_QUANTUM))),
         telemetry=telemetry,
         store=store,
     )
-    return CoreRuntime(pipeline, policy, registry, store, telemetry, load_egress_key(state))
+    ring_path = state / "rings" / DELEGATION_RING_FILE
+    delegation = DelegationVerifier(load_ring(ring_path), ledger("delegation")) if ring_path.exists() else None
+    return CoreRuntime(pipeline, policy, registry, store, telemetry, load_egress_key(state), delegation)
 
 
 def build_dlp(state: Path, scope_path: str = ""):

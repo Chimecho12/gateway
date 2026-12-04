@@ -17,6 +17,7 @@ from backend.common.grade import Grade
 from backend.common.oidc import EXPERIMENTER_ROLE
 from backend.common.policy import PolicyBundle, load_bundle, sign_bundle
 from backend.common.refs import InstitutionRefs
+from backend.common.sealed import StoreKey
 from backend.common.signing import KeyRing, SigningKey, sign_object
 from backend.common.text import normalize_content
 from backend.dlp.engines.baseline.baseline import Baseline, compile_baseline, load_baseline, load_source
@@ -160,7 +161,8 @@ class World:
 def policy_source(*, ohttp_only: bool = False, model_hash: str = MOCK_MODEL_HASH, mode: str = "plain_allowed", current_certificate: bool = False) -> dict:
     model = [{"model_id": MOCK_MODEL_ID, "file_sha256": model_hash, "deepprove_commitment": None}]
     return {
-        "bundle_version": "2",
+        "typ": "n2sf-policy-bundle",
+        "bundle_version": "3",
         "policy_version": "p-2026-12-04-test-1",
         "scope_version": SCOPE_VERSION,
         "transport": {
@@ -272,7 +274,7 @@ def build_world(
     policy_ring = KeyRing([policy_key.verify_key()])
     bundle: PolicyBundle = load_bundle(sign_bundle(policy_key, policy_source(ohttp_only=ohttp_only, current_certificate=current_certificate)), policy_ring)
     policy = PolicyStore(bundle, policy_ring, status_path)
-    store = VerdictStore(audit_dir)
+    store = VerdictStore(audit_dir, StoreKey.generate() if audit_dir is not None else None)  # 디스크는 저장 시 암호화(R1-M13)
     verifier = TokenVerifier(OidcConfig(issuer=test_issuer.ISSUER, audience=test_issuer.AUDIENCE, algorithms=(test_issuer.ALGORITHM,), jwks=issuer_jwks))
     core = GatewayPipeline(
         catalog=catalog,

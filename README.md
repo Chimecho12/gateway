@@ -36,7 +36,7 @@ n2sf-lab/
     services/             영역별 서비스 진입점(core 8080, egress 8081, relay 8082, node 8083, node_int 8084,
                           dlp 8085, pathmon 8086, control 8087). README 에 포트·영역·relay 계약
     terminal/             업무 단말 도구(시나리오 실행, 직접 질문, 기록 보기, 반입 공격·경로 관제 시나리오)
-    tools/                프로비저닝, 시험 발급자(issuer), 실험자 콘솔(ctl), 실험 정책 판 적용(policy), 시험 관측 수집기
+    tools/                프로비저닝, 시험 발급자(issuer)·호스트 토큰 발급(token), 실험자 콘솔(ctl), 실험 정책 판 적용(policy), 시험 관측 수집기
     models/, datasets/    모의 모델 가중치 역할 파일, 합성 시험 자료와 등급 등록부
   testkit/                자동 시험(pytest), 시험용 클라이언트, 지연 측정, observation/(O01·O01+·FR-TST-05 축소판)
   scripts/                Docker 없이 띄우기·내리기, 22건 회귀(suite.sh), 반입 공격·경로 관제(attacks.sh),
@@ -64,13 +64,22 @@ bash scripts/local_up.sh && bash scripts/attacks.sh local && bash scripts/path_t
 ```bash
 cd frontend && npm ci && npm run typecheck && npm test && npm run build && cd ..
 bash scripts/local_up.sh
-python -m lab.tools.issuer token --sub admin-001 --role n2sf-admin --ttl 3600   # 관리자 토큰(state/issuer 의 시험 열쇠)
+python -m lab.tools.token --role admin --ttl 3600   # 관리자 토큰(호스트의 state/issuer 시험 열쇠로 서명)
 # 관리 대시보드 http://127.0.0.1:8087/ui/admin/  경로 관제 http://127.0.0.1:8087/ui/pathctl/
 ```
 
 VM 환경의 화면 주소, 시연 순서, 관리자 토큰 두 개로 승인하는 법은 `docs/demo_runbook.md` 에 있다.
 
-시험 토큰: `python -m lab.tools.issuer token --sub user-001` (provision 이 state/issuer 에 만든 시험 열쇠로 서명).
+### 시험 토큰과 단말(R2-H1)
+
+단말(lab/terminal, terminal 컨테이너, 단말 VM)은 발급자 비밀 JWK 를 갖지 않는다. 토큰은 단말 밖(호스트·관리 쪽)에서 발급하고 실행 때만 넘긴다.
+
+- 발급: `python -m lab.tools.token --role user|experimenter|admin|admin-author` (provision 이 호스트의 state/issuer 에 만든 시험 열쇠로 서명, 기본 15분).
+- 단말 클라이언트는 `N2SF_TOKEN`(실험자 `N2SF_TOKEN_EXPERIMENTER`, 관리자 `N2SF_TOKEN_ADMIN`) 또는 `N2SF_TOKEN_FILE`(마운트한 토큰 JSON)만 읽고, 없으면 `토큰 없음` 으로 끝난다(종료 코드 2).
+- `scripts/suite.sh`·`attacks.sh`·`path_table.sh`·`observe.sh` 는 `scripts/tokens.sh` 로 필요한 역할의 토큰을 만들어 local 모드는 환경 변수로, docker 모드는 `docker compose exec -e N2SF_TOKEN=...` 로 넘긴다. Keycloak 토큰을 쓰려면 같은 변수를 채우고 `N2SF_TOKEN_SOURCE=env`.
+- 사용자 토큰에는 단말 결속 클레임 `n2sf_tid` 가 들어간다. 요청의 `x-n2sf-terminal-id` 가 클레임과 다르면 B-AUT 이다.
+
+한계: 로컬 모드(scripts/local_up.sh)는 단말·서비스·시험 발급자 열쇠가 한 호스트에 있다. 역할 통제는 호스트 사용자에 대한 보호가 아니며, 단말에서 발급자 열쇠를 뺀 효과(영역 분리)는 Docker·VM 배치에서만 시험한다.
 
 ## 주장 수위
 

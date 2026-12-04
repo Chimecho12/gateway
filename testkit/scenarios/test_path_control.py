@@ -27,7 +27,7 @@ from backend.common.observation import BANNER, ObservationLog, inst_fields, inst
 from backend.common.policy import append_status, effective_status, finalize_source, load_bundle, read_status, sign_bundle
 from backend.common.policy_live import BundleWatcher
 from backend.common.signing import KeyRing, SigningKey
-from backend.common.telemetry import SIGNATURE_HEADER, SOURCE_HEADER, EventAuthenticator, TelemetryEmitter
+from backend.common.telemetry import SENT_AT_HEADER, SIGNATURE_HEADER, SOURCE_HEADER, EventAuthenticator, TelemetryEmitter, sign
 from backend.control.approvals import Actor, ApprovalBook, ApprovalError, actor_ref
 from backend.control.observations import ObservationStore, clean
 from backend.gateway.egress.guard import CompositeGuard, IdentityHygieneCheck, KeyPinCheck, PlaintextDowngradeCheck, from_env, guarded_check
@@ -63,7 +63,7 @@ def test_gd01_plain_under_ohttp_required_is_b_pth_and_allowed_only_by_policy():
 
 
 def test_gd02_key_and_identity_checks_are_placeholders_off_by_default():
-    assert from_env("path").names == ["path"]
+    assert from_env("path").names == ["path", "idn"]  # path 맨 앞, idn 맨 뒤는 설정과 무관(R2-M3)
     assert KeyPinCheck().check(ctx(), "b" * 64, TRANSPORT) == "B-KEY"
     assert KeyPinCheck().check(ctx(), "a" * 64, TRANSPORT) is None
     assert IdentityHygieneCheck().check(ctx(headers=["content-type", "Authorization"]), None, TRANSPORT) == "B-IDN"
@@ -133,8 +133,8 @@ def test_egress_rejects_internal_certificate_and_unsigned_experiment(monkeypatch
 
 
 def _event(stage="import", verdict="block", codes=("D-DRF",), source="core", **kw):
-    e = {"event_version": "1", "ts": time.time(), "source": source, "stage": stage, "verdict": verdict, "request_ref": "a" * 64,
-         "terminal_ref": "b" * 64, "transport": "ohttp", "relay_id": None, "dest_id": "ext-ai", "key_id": 1, "key_config_sha256": "c" * 64,
+    e = {"event_version": "2", "ts": time.time(), "source": source, "stage": stage, "verdict": verdict, "request_ref": "a" * 64,
+         "terminal_ref": "b" * 64, "actor_ref": None, "transport": "ohttp", "relay_id": None, "dest_id": "ext-ai", "key_id": 1, "key_config_sha256": "c" * 64,
          "attestation": None, "req_bytes_bucket": 1024, "resp_kind": "ohttp", "latency_ms": 1.0, "codes": list(codes), "policy_version": None}
     e.update(kw)
     return e
@@ -167,23 +167,30 @@ def test_pathmon_requires_fresh_source_bound_event_for_suspension(mon_world, mon
     event = _event(policy_version=w.policy.current().policy_version)
     raw = canonical_json(event)
 
-    def headers(source: str, raw: bytes, signer: str | None = None):
-        return {SOURCE_HEADER: source, SIGNATURE_HEADER: hmac_hex(keys[signer or source], raw)}
+    def headers(source: str, raw: bytes, signer: str | None = None, sent_at: int | None = None):
+        sent = str(int(time.time()) if sent_at is None else sent_at)
+        return {SOURCE_HEADER: source, SIGNATURE_HEADER: sign(keys[signer or source], raw, sent), SENT_AT_HEADER: sent}
 
     with TestClient(pathmon_app.app) as client:
         assert client.post("/v1/events", content=raw).status_code == 401
         assert client.post("/v1/events", content=raw, headers=headers("core", raw, signer="egress")).status_code == 401
         assert client.post("/v1/events", content=raw, headers=headers("egress", raw)).status_code == 401
-        stale = canonical_json({**event, "ts": time.time() - 120})
-        assert client.post("/v1/events", content=stale, headers=headers("core", stale)).status_code == 401
+        v1 = {SOURCE_HEADER: "core", SIGNATURE_HEADER: hmac_hex(keys["core"], raw)}  # 전송 시각 없는 판 1 서명
+        assert client.post("/v1/events", content=raw, headers=v1).status_code == 401
+        # 신선도는 서명에 든 전송 시각으로 본다(R2-M2): 전송 시각이 창 밖이면 거부
+        assert client.post("/v1/events", content=raw, headers=headers("core", raw, sent_at=int(time.time()) - 120)).status_code == 401
+        old = canonical_json({**event, "ts": time.time() - 4000})  # 큐에서 한 시간 넘게 기다린 이벤트
+        assert client.post("/v1/events", content=old, headers=headers("core", old)).status_code == 401
         wrong_stage_source = canonical_json({**event, "source": "egress"})
         assert client.post("/v1/events", content=wrong_stage_source, headers=headers("egress", wrong_stage_source)).status_code == 202
         assert mon.rules.dest_status()["ext-ai"] == "active"
         assert not mon.rules.actions
-        assert client.post("/v1/events", content=raw, headers=headers("core", raw)).status_code == 202
+        h = headers("core", raw)
+        assert client.post("/v1/events", content=raw, headers=h).status_code == 202
         assert mon.rules.dest_status()["ext-ai"] == "suspended"
-        assert client.post("/v1/events", content=raw, headers=headers("core", raw)).status_code == 401
+        assert client.post("/v1/events", content=raw, headers=h).status_code == 401  # 같은 서명 재전송
         assert len(mon.rules.actions) == 1
+        assert authenticator.stats()["rejected_by_reason"]["replay"] == 1
 
 
 def test_pm02_pc01_b_pth_event_records_rule_hit_with_policy_version(mon_world):

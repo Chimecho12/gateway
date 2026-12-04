@@ -20,6 +20,8 @@ fi
 FAIL=0
 "$PY" -m testkit.observation.experiment || FAIL=$((FAIL+1))
 if [ "$OFFLINE" != "--offline" ]; then
+  . scripts/tokens.sh  # 토큰은 호스트에서 발급해 실행 때만 넘긴다(R2-H1)
+  issue_tokens || exit 2
   "$PY" -m testkit.observation.live --obs-dir .run/obs --live state/policy_live || FAIL=$((FAIL+1))
   "$PY" -m lab.tools.collect_observations --mode local --obs-dir .run/obs --control "$N2SF_CONTROL_URL" || FAIL=$((FAIL+1))
 fi

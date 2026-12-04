@@ -23,6 +23,7 @@ from typing import Callable
 from backend.common import xcert
 from backend.common.binding import body_digest, grade_of
 from backend.common.grade import Grade
+from backend.common.replay import ReplayLedger
 from backend.common.signing import KeyRing, verify_object
 
 FUTURE_SKEW_SECONDS = 30
@@ -36,13 +37,14 @@ class PrecheckResult:
 
 class NodePrecheck:
     def __init__(self, dest_id: str, grade_ceiling: Grade, gateway_keys: KeyRing, clock: Callable[[], float] = time.time, *,
-                 external: bool = False) -> None:
+                 external: bool = False, ledger: ReplayLedger | None = None) -> None:
         self._dest_id = dest_id
         self._ceiling = grade_ceiling
         self._gateway_keys = gateway_keys
         self._clock = clock
         self._external = external
-        self._seen_nonces: dict[str, int] = {}
+        # 확인서 nonce 장부(R2-L1). 서비스는 파일 장부(재시작에도 유지) 또는 재시작 울타리를 준다. 없으면 메모리(시험).
+        self._nonces = ledger if ledger is not None else ReplayLedger(clock=clock)
 
     @property
     def external(self) -> bool:
@@ -65,15 +67,14 @@ class NodePrecheck:
         now = int(self._clock())
         if now > cert["expires_at"] or cert["issued_at"] > now + FUTURE_SKEW_SECONDS:
             return PrecheckResult(False, "N-EXP")
-        if cert["nonce"] in self._seen_nonces:
+        if cert["nonce"] in self._nonces:
             return PrecheckResult(False, "N-RPL")
         if not isinstance(salt_hex, str) or body_digest(salt_hex, body) != cert["body_digest"]:
             return PrecheckResult(False, "N-DIG")
-        self._seen_nonces[cert["nonce"]] = cert["expires_at"]
-        self._evict(now)
+        # 만료된 번호는 N-EXP 로 어차피 거부되므로 장부가 지운다. 기록 실패·재시작 울타리 앞이면 재사용으로 본다(닫힘).
+        if not self._nonces.consume(cert["nonce"], at=float(cert["issued_at"]), expires_at=float(cert["expires_at"]) + FUTURE_SKEW_SECONDS):
+            return PrecheckResult(False, "N-RPL")
         return PrecheckResult(True, "N-OK")
 
-    def _evict(self, now: int) -> None:
-        # 만료된 번호는 N-EXP로 어차피 거부되므로 보관하지 않는다.
-        for nonce in [n for n, exp in self._seen_nonces.items() if exp < now]:
-            del self._seen_nonces[nonce]
+    def ledger_stats(self) -> dict:
+        return self._nonces.stats()

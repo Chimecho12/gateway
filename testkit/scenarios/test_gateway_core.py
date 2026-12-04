@@ -323,13 +323,14 @@ def test_rw01_certificate_records_and_telemetry_hold_no_raw_text_or_identifiers(
     outs = [run(w, b, FakeNode(w)) for b in bodies]
     assert [o.action for o in outs] == ["PASS", "HOLD", "BLOCK"]
     dumped = (tmp_path / "audit.jsonl").read_text(encoding="utf-8") + (tmp_path / "certificates.jsonl").read_text(encoding="utf-8")
+    dumped += json.dumps(w.store.rows("audit.jsonl") + w.store.rows("certificates.jsonl"), ensure_ascii=False)  # 복호한 내용에도 없다
     dumped += json.dumps(list(tel.recent), ensure_ascii=False)
     assert len(tel.recent) >= 9 and tel.invalid == 0
     needles = [secret_phrase, "비밀문구-QX7", phone, rrn, "user-001", TEST_TERMINAL_ID, w.documents["D-1001"][:20], RESPONSE_TEXT]
     needles += [b["n2sf_manifest"]["request_id"] for b in bodies] + [b["n2sf_manifest"]["session"]["session_id"] for b in bodies]
     for needle in needles:
         assert needle not in dumped, needle
-    for line in (tmp_path / "certificates.jsonl").read_text(encoding="utf-8").splitlines():
-        assert schema_errors("internal_certificate", json.loads(line)) == []
+    for cert in w.store.rows("certificates.jsonl"):
+        assert schema_errors("internal_certificate", cert) == []
     for event in tel.recent:
         assert schema_errors("telemetry_event", event) == []

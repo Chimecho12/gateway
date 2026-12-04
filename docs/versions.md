@@ -22,7 +22,7 @@
 | DeepProve | 미사용 | - | 미사용, 조건 확인 필요 | 노드 증명 후보. 이번 범위에서 쓰지 않음 |
 | osquery | 미사용 | - | 미사용, 조건 확인 필요 | 단말 상태 수집 후보. 이번 범위에서 쓰지 않음 |
 
-2026-12-04 기준 PyPI의 httpx 최신 안정판은 0.29.0이다. core, dlp, relay, egress, control 사이 JSON 응답은 압축을 거절하고 크기를 제한하는 raw 스트림으로 받는다. 텔레메트리 발행기는 수신 상태만 읽는다. 0.29.0 이후 보안 패치 안정판이 나오면 고정값을 다시 검토한다. [PyPI httpx 릴리스](https://pypi.org/project/httpx/#history)
+2026-12-04 기준 PyPI의 httpx 최신 안정판은 0.29.0이다(`pip index versions httpx` 로 확인, 패치판 없음). 그래서 판을 올리는 대신 모든 외부·내부 HTTP 호출이 공용 `backend/common/http.py`(safe_http: `Accept-Encoding: identity`, 압축 응답 거절, 응답 크기 상한 4MiB, 시간 제한)를 쓴다. 단말 클라이언트, 공격·운영 도구(ctl·bypass·netcheck), JWKS 받기, pathmon 의 전달 상태 조회도 같다. testkit/scenarios/test_hardening.py HT01 이 그 밖의 파일에서 httpx 를 직접 부르는 코드가 없음을 고정한다. 서비스 입구는 `backend/common/service.py` 의 본문 상한(512KiB, 넘으면 413)을 쓴다. 0.29.0 이후 보안 패치 안정판이 나오면 고정값을 다시 검토한다. [PyPI httpx 릴리스](https://pypi.org/project/httpx/#history)
 
 PyJWT 하한은 2.15.1이며 python-multipart는 설치하지 않는다.
 

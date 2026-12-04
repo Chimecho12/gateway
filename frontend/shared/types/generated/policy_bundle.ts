@@ -1,13 +1,14 @@
 /* 생성물: 손으로 고치지 않는다.
- * 원본: backend/common/schemas/policy_bundle.schema.json (urn:n2sf:policy:bundle:2)
+ * 원본: backend/common/schemas/policy_bundle.schema.json (urn:n2sf:policy:bundle:3)
  * 다시 만들기: cd frontend && npm run gen
  */
 
 /**
- * 정책 묶음(DR-SCH-08) / 원본은 config/policy/policy.json. provision 이 계산값(key_pins 의 config_sha256)을 채운 뒤 정책 서명 키(Ed25519, sig = {key_id, value})로 서명해 core 상태 디렉터리에 둔다. core 는 기동 때 서명을 검증하고 적재한다.
+ * 정책 묶음(DR-SCH-08) / 원본은 config/policy/policy.json. provision 이 계산값(key_pins 의 config_sha256)을 채운 뒤 정책 서명 키(Ed25519, sig = {key_id, value})로 서명해 core 상태 디렉터리에 둔다. core 는 기동 때 서명을 검증하고 적재한다. 판 3: 서명 대상에 용도 필드 typ(n2sf-policy-bundle)를 넣는다(R1-L6, 판 2 는 받지 않음).
  */
 export interface PolicyBundle {
-  bundle_version: "2";
+  typ: "n2sf-policy-bundle";
+  bundle_version: "3";
   policy_version: string;
   scope_version: string;
   description?: string;
@@ -89,4 +90,4 @@ export interface PolicyBundle {
   };
 }
 
-export const PolicyBundleSchemaId = "urn:n2sf:policy:bundle:2" as const;
+export const PolicyBundleSchemaId = "urn:n2sf:policy:bundle:3" as const;

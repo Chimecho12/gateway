@@ -44,6 +44,16 @@ describe("OHTTP 상태", () => {
     expect(screen.getAllByText(/AES-128-GCM/).length).toBeGreaterThan(0);
     expect(screen.getByText("일치")).toBeTruthy();
   });
+
+  it("텔레메트리 전달 카드가 발행기의 사유별 버림과 pathmon 거부 사유를 보인다(R2-M2)", async () => {
+    login();
+    mockFetch();
+    window.location.hash = "#/ohttp";
+    render(<App />);
+    expect((await screen.findByTestId("dropped-core")).textContent).toBe(String(FIXTURES.delivery.emitters.core.dropped));
+    expect(screen.getAllByText(/큐 가득 참 2/).length).toBeGreaterThan(0);
+    expect((await screen.findByTestId("receiver-rejected")).textContent).toMatch(/재전송 1/);
+  });
 });
 
 describe("위험·통제", () => {

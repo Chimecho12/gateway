@@ -9,13 +9,20 @@
                                    x-n2sf-transport: plain | ohttp-only | ohttp(기본), x-n2sf-terminal-id,
                                    x-n2sf-certificate-profile: external(기본, 외부용 확인서) | current(현행 확인서 O1 실험,
                                    서명된 실험 정책 current_certificate 와 실험자 역할이 모두 있을 때만, 아니면 B-IDN)
-  GET  /v1/verdicts                관리자 전용 판정 기록 목록. limit, action, code, dest_id, path_mode, since
+  GET  /v1/verdicts                판정 기록 목록. limit, action, code, dest_id, path_mode, since
   GET  /v1/verdicts/{request_ref}  판정 기록 단건
   GET  /v1/codes                   판정 코드 사전(DR-SCH-10)
   GET  /healthz
+
+판정 기록 읽기는 control 이 서명한 읽기 위임 주장(x-n2sf-delegation, backend.common.delegation)만 받는다(R2-L3).
+관리자의 bearer 토큰은 core 로 오지 않으며 와도 쓰지 않는다.
+본문 상한(R2-M5): 공용 BodyLimit(512KiB)이 Content-Length·스트림 길이를 보고 413 으로 끊는다. /v1/chat/completions 는
+토큰을 본문보다 먼저 검증하고, 토큰이 맞지 않으면 본문을 읽지 않은 채 B-AUT 로 기록한다.
+자동 문서(/docs, /redoc, /openapi.json)는 끈다(R2-L5).
 """
 from __future__ import annotations
 
+import secrets
 import time
 from contextlib import asynccontextmanager
 
@@ -23,11 +30,13 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from backend.common import delegation
 from backend.common import http as safe_http
 from backend.common.canonical import canonical_json, hmac_hex
 from backend.common.codes import dictionary, explain
-from backend.common.oidc import ADMIN_ROLE, AuthError
+from backend.common.oidc import AuthError
 from backend.common.policy import Destination
+from backend.common.service import make_app
 from backend.common.schema import versions as schema_versions
 from backend.gateway.core.pipeline import RECORD_VERSION, RequestMeta, SendResult
 from lab import config
@@ -45,7 +54,14 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="gateway-core", lifespan=lifespan)
+app = make_app("gateway-core", lifespan=lifespan)
+
+
+def sign_envelope(key: bytes, envelope: dict, dest_id: str, path_mode: str, now: float | None = None) -> tuple[dict, str]:
+    """core→egress 봉투(R2-L2): 전송 시각과 nonce 를 넣고 봉투 전체를 공유 키로 HMAC 한다."""
+    outbound = {**envelope, "transport": path_mode, "dest_id": dest_id, "sent_at": int(time.time() if now is None else now),
+                "envelope_nonce": secrets.token_hex(16)}
+    return outbound, hmac_hex(key, canonical_json(outbound))
 
 
 async def send(dest: Destination, envelope: dict, path_mode: str) -> SendResult:
@@ -54,8 +70,7 @@ async def send(dest: Destination, envelope: dict, path_mode: str) -> SendResult:
         async with httpx.AsyncClient(timeout=config.HTTP_TIMEOUT) as client:
             if dest.via_ohttp:
                 assert runtime is not None
-                outbound = {**envelope, "transport": path_mode, "dest_id": dest.dest_id}
-                signature = hmac_hex(runtime.egress_key, canonical_json(outbound))
+                outbound, signature = sign_envelope(runtime.egress_key, envelope, dest.dest_id, path_mode)
                 r = await safe_http.arequest(client, "POST", f"{config.EGRESS_URL}/send",
                                              json=outbound, headers={config.EGRESS_SIGNATURE_HEADER: signature})
                 data = r.json()
@@ -77,6 +92,8 @@ async def healthz():
         "registry_snapshot": runtime.registry.snapshot_hash[:16],
         "schemas": schema_versions(),
         "telemetry": runtime.telemetry.stats(),
+        "store": runtime.store.stats(),
+        "import_nonces": runtime.pipeline.importer.nonces.stats(),
     }
 
 
@@ -85,22 +102,25 @@ async def codes():
     return dictionary()
 
 
-def require_admin(request: Request) -> None:
+def require_delegation(request: Request) -> None:
+    """control 의 읽기 위임 주장만 받는다(R2-L3). 없음·만료·재사용·다른 열쇠·형식 오류는 401."""
     assert runtime is not None
+    if runtime.delegation is None:
+        raise HTTPException(status_code=503, detail="delegation ring missing")
     try:
-        runtime.pipeline.verifier.verify(request.headers.get("authorization"), required_roles=(ADMIN_ROLE,))
-    except AuthError as exc:
-        raise HTTPException(status_code=403 if exc.reason == "role" else 401, detail="auth") from exc
+        runtime.delegation.verify(request.headers.get(delegation.HEADER))
+    except delegation.DelegationError as exc:
+        raise HTTPException(status_code=401, detail=f"delegation {exc.reason}") from exc
 
 
-@app.get("/v1/verdicts", dependencies=[Depends(require_admin)])
+@app.get("/v1/verdicts", dependencies=[Depends(require_delegation)])
 async def verdicts(limit: int = 50, action: str | None = None, code: str | None = None, dest_id: str | None = None, path_mode: str | None = None, since: float | None = None):
     assert runtime is not None
     records = runtime.store.query(limit=limit, action=action, code=code, dest_id=dest_id, path_mode=path_mode, since=since)
     return {"record_version": RECORD_VERSION, "count": len(records), "records": records}
 
 
-@app.get("/v1/verdicts/{request_ref}", dependencies=[Depends(require_admin)])
+@app.get("/v1/verdicts/{request_ref}", dependencies=[Depends(require_delegation)])
 async def verdict(request_ref: str):
     assert runtime is not None
     record = runtime.store.get(request_ref)
@@ -119,7 +139,12 @@ async def chat(request: Request):
         transport=request.headers.get("x-n2sf-transport"),
         cert_profile=request.headers.get("x-n2sf-certificate-profile"),
     )
-    outcome = await runtime.pipeline.handle(await request.body(), meta, send)
+    try:  # 인증을 본문 읽기보다 먼저(R2-M5). 실패면 본문을 읽지 않고 파이프라인이 B-AUT 로 기록한다
+        runtime.pipeline.verifier.verify(meta.authorization)
+        body = await request.body()
+    except AuthError:
+        body = b""
+    outcome = await runtime.pipeline.handle(body, meta, send)
     decision, record = outcome.decision, outcome.record
     n2sf = {
         "action": outcome.action,

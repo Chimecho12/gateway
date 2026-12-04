@@ -6,6 +6,8 @@
   AutoAction       닫는 방향(차단 기록, 목적지 정지, 전체 송신 중지)만 스스로 적용한다(FR-PTH-06).
   ControlProposal  여는 방향(재개, 릴레이 전환, 핀 갱신)은 제안만 만들고 적용하지 않는다(관리자 승인·서명은 control).
 응답에는 원문·탐지 값·사용자 sub·단말 ID 원값이 없다. 이벤트에 있는 request_ref·terminal_ref(기관 HMAC 참조값)만 쓴다.
+PC01 묶음(R2-L6): 사용자 참조값(actor_ref, 기관 HMAC 하위 키)이 있는 B-PTH 이벤트는 참조값마다 창(PC01_WINDOW 초)에 한 번만
+발화하고, 창 안의 나머지는 그 경보의 count·last_request_ref 만 늘린다. actor_ref 는 묶음 열쇠로만 쓰고 경보·화면·API 에 내지 않는다.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ from backend.common.policy import PolicyBundle, effective_status, read_status
 from backend.common.policy_live import append_status_locked
 from backend.common.schema import errors as schema_errors
 from backend.common.signing import KeyRing
+from backend.common.telemetry import SUSPEND_CODES
 from backend.ohttp.capsule import AEAD_ID, KDF_ID, KEM_ID, MEDIA_REQUEST, MEDIA_RESPONSE
 
 STAGE_ORDER = ("auth", "posture", "format", "dlp", "certificate", "send", "egress_sent", "egress_failed", "import", "deliver", "record")
@@ -59,6 +62,8 @@ RULES = (
     RuleDef("PC09", "크기 분석", "크기 분포가 구간 없이 드러남", "패딩 권고", "P2", False),
 )
 CLOSING_ACTIONS = ("block", "suspend_destination", "stop_all_sending")
+PC01_WINDOW = 60.0  # 사용자 참조값별 PC01 묶음 창(초)
+PC01_GROUPS = 4096  # 묶음 표의 상한(오래된 것부터 지운다)
 OPENING_ACTIONS = ("resume_destination", "switch_relay", "update_pin")
 
 
@@ -70,6 +75,7 @@ class RuleState:
     last_dest_id: str | None = None
     last_code: str | None = None
     last_policy_version: str | None = None
+    suppressed: int = 0  # 묶음 창 안이라 발화하지 않은 건수(PC01)
 
     def state(self, implemented: bool) -> str:
         if not implemented:
@@ -236,28 +242,58 @@ class RiskRuleEngine:
     """규칙 평가. 닫는 동작은 바로 적용하고, 여는 동작은 제안만 쌓는다."""
 
     def __init__(self, policy: Callable[[], PolicyBundle], status_path: Path | None, ring: KeyRing,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, pc01_window: float = PC01_WINDOW) -> None:
         self.policy = policy
         self.status_path = status_path
         self.ring = ring
         self.clock = clock
+        self.pc01_window = pc01_window
         self.states = {r.rule_id: RuleState(r.rule_id) for r in RULES}
         self.actions: list[AutoAction] = []
         self.proposals: list[ControlProposal] = []
         self.hit_log: deque[dict] = deque(maxlen=500)
+        self._pc01_groups: OrderedDict[str, tuple[float, dict]] = OrderedDict()  # actor_ref -> (창 시작, 경보)
 
     def dest_status(self) -> dict[str, str]:
         bundle = self.policy()
         entries = read_status(self.status_path) if self.status_path else []
         return effective_status(bundle, entries, self.ring)
 
-    def _hit(self, rule_id: str, event: dict, code: str) -> None:
+    def _hit(self, rule_id: str, event: dict, code: str) -> dict:
         st = self.states[rule_id]
         st.hits += 1
         st.last_ts, st.last_dest_id, st.last_code, st.last_policy_version = event["ts"], event.get("dest_id"), code, event.get("policy_version")
-        self.hit_log.append({"rule_id": rule_id, "code": code, "dest_id": event.get("dest_id"), "request_ref": event.get("request_ref"),
-                             "stage": event["stage"], "source": event["source"], "transport": event.get("transport"),
-                             "policy_version": event.get("policy_version"), "ts": event["ts"]})
+        alert = {"rule_id": rule_id, "code": code, "dest_id": event.get("dest_id"), "request_ref": event.get("request_ref"),
+                 "stage": event["stage"], "source": event["source"], "transport": event.get("transport"),
+                 "policy_version": event.get("policy_version"), "ts": event["ts"], "count": 1, "last_request_ref": event.get("request_ref")}
+        self.hit_log.append(alert)
+        return alert
+
+    def _pc01_grouped(self, event: dict) -> bool:
+        """사용자 참조값이 있는 B-PTH 이벤트가 그 참조값의 열린 창 안이면 묶고 True(발화하지 않음)."""
+        actor = event.get("actor_ref")
+        if not actor:
+            return False
+        now = self.clock()
+        group = self._pc01_groups.get(actor)
+        if group is None or now - group[0] >= self.pc01_window:
+            return False
+        alert = group[1]
+        alert["count"] += 1
+        alert["last_request_ref"] = event.get("request_ref")
+        st = self.states["PC01"]
+        st.suppressed += 1
+        st.last_ts, st.last_policy_version = event["ts"], event.get("policy_version")
+        return True
+
+    def _pc01_open(self, event: dict, alert: dict) -> None:
+        actor = event.get("actor_ref")
+        if not actor:
+            return
+        self._pc01_groups[actor] = (self.clock(), alert)
+        self._pc01_groups.move_to_end(actor)
+        while len(self._pc01_groups) > PC01_GROUPS:
+            self._pc01_groups.popitem(last=False)
 
     def evaluate(self, event: dict) -> list[AutoAction]:
         done: list[AutoAction] = []
@@ -265,13 +301,14 @@ class RiskRuleEngine:
         # PC01 평문 격하: 어느 단계든 B-PTH 가 나오면 기록(core·egress 가 이미 막음).
         # 막혔어야 할 평문이 실제로 나갔으면(egress_sent plain + ohttp_required) 그 목적지를 정지한다.
         if "B-PTH" in event["codes"]:
-            self._hit("PC01", event, "B-PTH")
-            done.append(self._record_block("PC01", event, "B-PTH"))
+            if not self._pc01_grouped(event):
+                self._pc01_open(event, self._hit("PC01", event, "B-PTH"))
+                done.append(self._record_block("PC01", event, "B-PTH"))
         elif (event["source"], event["stage"], event.get("transport")) == ("egress", "egress_sent", "plain") and bundle.transport.get("mode") == "ohttp_required":
             self._hit("PC01", event, "B-PTH")
             done.append(self.suspend("PC01", event.get("dest_id"), "B-PTH", event.get("policy_version")))
         # PC02 처리 출처 위반: 반입 판정에서 D-FNO·D-DRF 1건이면 목적지 정지(정책 auto_rules.suspend_on 범위 안)
-        suspend_on = set(bundle.auto_rules.get("suspend_on", [])) & {"D-FNO", "D-DRF"}
+        suspend_on = set(bundle.auto_rules.get("suspend_on", [])) & set(SUSPEND_CODES)
         for code in event["codes"]:
             if code in suspend_on and (event["source"], event["stage"], event["verdict"]) == ("core", "import", "block"):
                 self._hit("PC02", event, code)
@@ -311,7 +348,7 @@ class RiskRuleEngine:
         out = []
         for r in RULES:
             st = self.states[r.rule_id]
-            out.append({**asdict(r), "state": st.state(r.implemented), "hits": st.hits, "last_ts": st.last_ts,
+            out.append({**asdict(r), "state": st.state(r.implemented), "hits": st.hits, "suppressed": st.suppressed, "last_ts": st.last_ts,
                         "last_dest_id": st.last_dest_id, "last_code": st.last_code, "last_policy_version": st.last_policy_version})
         return out
 

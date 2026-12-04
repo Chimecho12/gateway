@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from .canonical import derive_key, hmac_hex
 
-LABELS = ("request-ref", "terminal-ref", "user-ref", "body-salt", "session")
+LABELS = ("request-ref", "terminal-ref", "user-ref", "body-salt", "session", "actor-ref")
 
 
 class InstitutionRefs:
@@ -31,6 +31,10 @@ class InstitutionRefs:
 
     def user_ref(self, sub: str) -> str:
         return self._ref("user-ref", sub)
+
+    def actor_ref(self, sub: str) -> str:
+        """관제 경보 묶음용(PC01, R2-L6). 판정 기록의 user_ref 와 다른 하위 키라서 둘을 이어 볼 수 없다."""
+        return self._ref("actor-ref", sub)
 
     def body_salt(self, request_id: str) -> str:
         return self._ref("body-salt", request_id)

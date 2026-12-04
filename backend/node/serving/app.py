@@ -13,13 +13,15 @@ import json
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from backend.common.service import make_app
+
 from .engine import Engine, clamp_tokens, validate_messages
 
 MAX_BODY = 64 * 1024
 
 
 def create_app(engine: Engine) -> FastAPI:
-    app = FastAPI(title="node-serving")
+    app = make_app("node-serving", max_body=MAX_BODY)  # 본문 상한, 자동 문서 끔(R2-M5, R2-L5)
 
     @app.get("/healthz")
     async def healthz():

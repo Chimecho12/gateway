@@ -2,7 +2,10 @@
 
 관리자 토큰(OIDC, core 와 같은 검증기)을 받아 정책 묶음을 보여 주고 목적지를 정지·재개한다.
 정지는 바로(닫는 방향), 재개는 작성자와 다른 관리자의 승인과 정책 서명 키 서명을 거쳐야 한다(FR-PTH-06, GOV-POL-01·03).
-판정 기록은 core 의 읽기 API 를 그대로 중계한다. 시험 관측(실험자 전용, 실제 운영에서는 볼 수 없음)은 따로 둔다.
+판정 기록은 core 의 읽기 API 를 중계한다. 관리자 토큰은 core 로 넘기지 않는다: control 이 토큰을 검증한 뒤
+control 전용 위임 열쇠(keys/delegation_signing.json, CTL-DELEG-01)로 짧은 수명의 읽기 위임 주장(관리자 sub 의 HMAC 참조값,
+시각, nonce)을 서명해 x-n2sf-delegation 헤더로만 보낸다(R2-L3, backend.common.delegation).
+시험 관측(실험자 전용, 실제 운영에서는 볼 수 없음)은 따로 둔다. 본문 상한은 공용 512KiB(R2-M5), 자동 문서는 끈다(R2-L5).
 
 엔드포인트
   GET  /v1/policy                              정책 묶음 보기(현재 판, 목적지 실효 상태)
@@ -12,7 +15,7 @@
   POST /v1/approvals/{proposal_id}/approve     승인(작성자와 다른 관리자, 정책 서명 키로 서명)
   POST /v1/approvals/{proposal_id}/reject      거절
   GET  /v1/verdicts, /v1/verdicts/{ref}        core 판정 기록 중계(읽기 전용)
-  GET  /v1/pathmon/{flow|requests|ohttp|rules|actions|alerts}, /v1/pathmon/requests/{ref}  pathmon 읽기 중계
+  GET  /v1/pathmon/{flow|requests|ohttp|rules|actions|alerts|delivery}, /v1/pathmon/requests/{ref}  pathmon 읽기 중계
   POST /v1/observations                        호스트 수집기가 시험 관측 기록을 올림
   GET  /v1/observations                        시험 관측(배너 포함)
   GET  /v1/experiments                         관측 시나리오·축소 실험 결과(docs/observation/*.json, 배너 포함, 읽기 전용)
@@ -27,14 +30,16 @@ import os
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from backend.common import delegation
 from backend.common import http as safe_http
 from backend.common.observation import BANNER
 from backend.common.oidc import ADMIN_ROLE, AuthError, TokenVerifier
 from backend.common.policy import load_bundle
 from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
+from backend.common.service import MAX_BODY_BYTES, make_app
 from backend.common.webui import StaticUI
 from backend.control.approvals import Actor, ApprovalBook, ApprovalError, actor_ref
 from backend.control.observations import ObservationStore
@@ -42,8 +47,8 @@ from lab import config
 from lab.services.runtime import oidc_config
 from lab.store import load_ring, load_signing_key, read_json
 
-MAX_UPLOAD = 1024 * 1024
-app = FastAPI(title="control")
+MAX_UPLOAD = MAX_BODY_BYTES  # 수집기는 200건씩 나눠 올린다
+app = make_app("control")
 _parts: dict = {}
 ui = StaticUI(Path(os.environ["N2SF_UI_DIR"]) if os.environ.get("N2SF_UI_DIR") else None, ("admin", "pathctl"))
 EXPERIMENTS = ("o01", "o01plus", "fr_tst_05", "path_comparison")
@@ -77,6 +82,7 @@ def parts() -> dict:
             book=ApprovalBook(policy=watch.current, ring=ring, status_path=status_path, signer=lambda: load_signing_key(key_path),
                               history_path=data / "approvals.jsonl"),
             observations=ObservationStore(data / "observations.jsonl"),
+            delegation_key=load_signing_key(state / "keys" / delegation.KEY_FILE),
         )
     return _parts
 
@@ -87,14 +93,19 @@ def _actor(request: Request) -> Actor:
     return Actor(actor_ref(p["actor_key"], principal.sub), principal.roles)
 
 
-def _admin(request: Request) -> JSONResponse | None:
+def _admin_actor(request: Request) -> tuple[Actor | None, JSONResponse | None]:
     """관리 API 읽기·시험 관측은 관리자 역할 토큰만(관리망 한정은 망 배치가 맡는다, E07). 실패하면 응답을 돌려준다."""
     try:
-        if ADMIN_ROLE not in _actor(request).roles:
+        actor = _actor(request)
+        if ADMIN_ROLE not in actor.roles:
             raise ApprovalError("role", "관리자 역할이 필요하다", 403)
     except (AuthError, ApprovalError) as exc:
-        return _err(exc)
-    return None
+        return None, _err(exc)
+    return actor, None
+
+
+def _admin(request: Request) -> JSONResponse | None:
+    return _admin_actor(request)[1]
 
 
 def _err(exc: Exception) -> JSONResponse:
@@ -183,28 +194,37 @@ async def _get(base: str, path: str, params: dict | None = None, *, headers: dic
         return JSONResponse({"error": "upstream_unavailable"}, status_code=502)
 
 
-async def _core(request: Request, path: str, params: dict | None = None) -> JSONResponse:
-    return await _get(config.CORE_URL, path, params, headers={"authorization": request.headers["authorization"]})
+def delegation_headers(actor: Actor) -> dict:
+    """core 로 보내는 헤더는 위임 주장 하나뿐이다(관리자 bearer 토큰 원본은 넣지 않는다)."""
+    return {delegation.HEADER: delegation.issue(parts()["delegation_key"], actor.ref)}
+
+
+async def _core(actor: Actor, path: str, params: dict | None = None) -> JSONResponse:
+    return await _get(config.CORE_URL, path, params, headers=delegation_headers(actor))
 
 
 @app.get("/v1/verdicts")
 async def verdicts(request: Request):
-    if (denied := _admin(request)) is not None:
+    actor, denied = _admin_actor(request)
+    if denied is not None:
         return denied
+    assert actor is not None
     allowed = {"limit", "action", "code", "dest_id", "path_mode", "since"}
-    return await _core(request, "/v1/verdicts", {k: v for k, v in request.query_params.items() if k in allowed})
+    return await _core(actor, "/v1/verdicts", {k: v for k, v in request.query_params.items() if k in allowed})
 
 
 @app.get("/v1/verdicts/{request_ref}")
 async def verdict(request_ref: str, request: Request):
-    if (denied := _admin(request)) is not None:
+    actor, denied = _admin_actor(request)
+    if denied is not None:
         return denied
+    assert actor is not None
     if len(request_ref) != 64 or any(c not in "0123456789abcdef" for c in request_ref):
         return JSONResponse({"error": "bad_ref"}, status_code=400)
-    return await _core(request, f"/v1/verdicts/{request_ref}")
+    return await _core(actor, f"/v1/verdicts/{request_ref}")
 
 
-PATHMON_VIEWS = ("flow", "requests", "ohttp", "rules", "actions", "alerts")
+PATHMON_VIEWS = ("flow", "requests", "ohttp", "rules", "actions", "alerts", "delivery")
 
 
 @app.get("/v1/pathmon/{view}")

@@ -282,8 +282,8 @@ def test_xc06_egress_identity_check_allows_only_the_external_certificate(world):
     assert idn.check(_ctx(d.certificate.cert, profile="current", headers=cur_headers, salt_outside=True, ring=ring, experiments=allowed),
                      None, {}) is None
     assert idn.check(_ctx(x, profile="current", ring=ring, experiments=allowed), None, {}) == "B-IDN"  # 현행인데 내부 확인서가 아님
-    # 설정의 기본 검사(path)에는 idn 이 없지만 egress 는 따로 늘 부른다(lab/services/egress_app.py)
-    assert from_env("path").names == ["path"]
+    # 설정과 무관하게 path 는 맨 앞, idn 은 맨 뒤에 늘 붙는다(R2-M3)
+    assert from_env("path").names == ["path", "idn"]
 
 
 def test_xc06b_egress_send_refuses_institution_signed_certificate(world, monkeypatch):
@@ -351,10 +351,12 @@ def test_xc08_c_salt_stays_in_the_institution_store(tmp_path):
     d = o.decision
     c_salt = d.certificate.c_salt_hex
     assert len(bytes.fromhex(c_salt)) == xcert.C_SALT_BYTES and c_salt not in repr(d.certificate)
-    salts = [json.loads(line) for line in (tmp_path / "commitment_salts.jsonl").read_text(encoding="utf-8").splitlines()]
+    salts = w.store.rows("commitment_salts.jsonl")
     assert salts == [{"cert_hash": d.certificate.cert_hash, "c_salt": c_salt}]
-    for name in ("audit.jsonl", "certificates.jsonl"):
+    for name in ("audit.jsonl", "certificates.jsonl", "commitment_salts.jsonl"):  # 보관 파일도 저장 시 암호화(R2-M7)
         assert c_salt not in (tmp_path / name).read_text(encoding="utf-8"), name
+    for name in ("audit.jsonl", "certificates.jsonl"):
+        assert c_salt not in json.dumps(w.store.rows(name), ensure_ascii=False), name
     assert c_salt not in json.dumps([st.record() for st in d.stages], ensure_ascii=False)
     assert c_salt not in json.dumps(o.record, ensure_ascii=False) and c_salt not in json.dumps(d.audit, ensure_ascii=False)
     bad = w.pipeline.evaluate(_body(w, "sess-xc08-0002"), _meta(w, "nonsense"))

@@ -2,16 +2,21 @@
 
 영역마다 자기 일에 필요한 열쇠만 받는다(NFR-SEC-03 키 분리). 시험 열쇠는 실행 때마다 새로 만들고 저장소에 넣지 않는다.
   core     : 기관 확인서 키(서명), 공용 경계 키(기관 공용 자료, 외부용 확인서 서명), 기관 HMAC 키, 등록부·자료, 카탈로그,
-             정책 묶음(서명본)과 검증용 공개키(정책·노드 증거·분류자·카탈로그·사용자), 시험 발급자 JWKS
+             정책 묶음(서명본)과 검증용 공개키(정책·노드 증거·분류자·카탈로그·사용자), 시험 발급자 JWKS,
+             저장소 열쇠(keys/store_key.json, 판정 기록·확인서 보관 AES-256-GCM, R1-M13),
+             control 위임 공개키 링(rings/control_delegation.json, R2-L3)
   dlp      : 기준집(서명본)과 검증 공개키, 문구 지문 색인(HMAC 표), 기관 HMAC 에서 나눈 dlp 하위 키
   egress   : 외부 노드의 OHTTP 공개 키 설정, 정책 묶음(서명본)과 정책 검증 공개키, 공용 경계 공개키 링
   node     : 외부 노드의 OHTTP 비밀키, 노드 증거 키, 공용 경계 공개키 링(기관 확인서 공개키는 받지 않는다)
   node_int : 내부 노드의 노드 증거 키, 기관 확인서 공개키
-  terminal : 카탈로그(공개), 사용자 선언 서명 키, 자료 사본
-  issuer   : 시험 발급자 비밀 JWK(실제 Keycloak 을 대신하는 실습용)
+  terminal : 카탈로그(공개), 사용자 선언 서명 키, 자료 사본. 발급자 열쇠는 두지 않는다(R2-H1, 토큰은 실행 때 넘긴다)
+  issuer   : 시험 발급자 비밀 JWK(실제 Keycloak 을 대신하는 실습용). 호스트·관리 쪽에만 남기고 어느 컨테이너·단말 VM 에도 붙이지 않는다
   admin    : 정책 서명 키(관리자, control 이 정지 해제 서명에 쓴다)
   pathmon  : 정책 묶음(서명본)과 정책 검증 공개키, OHTTP 공개 키 설정(상태 화면용)
-  control  : 정책 묶음(서명본)과 정책 검증 공개키, 시험 발급자 JWKS, 행위자 참조용 HMAC 키
+  control  : 정책 묶음(서명본)과 정책 검증 공개키, 시험 발급자 JWKS, 행위자 참조용 HMAC 키,
+             위임 서명 키(keys/delegation_signing.json, CTL-DELEG-01, core 로 보내는 읽기 위임 주장, R2-L3)
+  runtime/<서비스> : 재전송 장부 쓰기 폴더(core·egress·pathmon·node·node_int, R2-L1). 열쇠 없음
+비밀 열쇠의 배포 위치는 KEY_PLACEMENT 표가 정본이고 시험(KS01)이 이 표와 실제 폴더를 맞춰 본다.
 
 공용 경계 키(FR-CRT-06)는 승인된 기관 게이트웨이들이 함께 쓰는 '기관 공용' 자료다. 처음 만드는 기관은 새로 만들고
 (키 ID config.SHARED_BOUNDARY_KID), 다른 기관(예: 실험용 기관 B)은 --shared-boundary-key 로 그 파일을 받아 같은 키·같은 키 ID 를 쓴다.
@@ -29,9 +34,11 @@ import shutil
 from pathlib import Path
 
 from backend.catalog.store import CatalogStore
+from backend.common import delegation
 from backend.common.canonical import derive_key, sha256_hex
 from backend.common.grade import Grade
 from backend.common.policy import finalize_source, sign_bundle
+from backend.common.sealed import StoreKey
 from backend.common.signing import SigningKey, sign_object
 from backend.common.text import normalize_content
 from backend.dlp.engines.baseline.baseline import compile_baseline, load_source
@@ -45,6 +52,22 @@ from lab.tools import issuer
 ROOT = Path(__file__).resolve().parents[2]
 POLICY_SOURCE = ROOT / "config" / "policy" / "policy.json"
 DLP_SUBKEYS = ("sentence-index", "dlp-findings", "evidence", "inspection")
+RUNTIME_SERVICES = ("core", "egress", "pathmon", "node", "node_int")
+# 비밀 열쇠 파일 → 그 열쇠를 쓰는 구성요소 폴더(이 폴더에만 둔다). 시험 KS01 이 고정한다.
+KEY_PLACEMENT = {
+    "keys/inst_cert_signing.json": ("core",),
+    f"keys/{config.SHARED_BOUNDARY_KEY_FILE}": ("core",),
+    "keys/hmac_key.json": ("core",),
+    f"keys/{config.STORE_KEY_FILE}": ("core",),
+    "keys/core_to_egress.json": ("core", "egress"),
+    f"keys/{delegation.KEY_FILE}": ("control",),
+    "keys/actor_hmac.json": ("control",),
+    "keys/dlp_hmac.json": ("dlp",),
+    "ohttp_private.json": ("node",),
+    "evidence_signing.json": ("node", "node_int"),
+    "issuer_key.json": ("issuer",),
+    "keys/policy_signing.json": ("admin",),
+}
 
 
 def b64(data: bytes) -> str:
@@ -83,6 +106,8 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     users = [SigningKey.generate(uid) for uid in source.get("users", ["user-001"])]
     hmac_master = os.urandom(32)  # 기관 HMAC 키
     issuer_private, issuer_jwks = issuer.generate()  # 시험 발급자 키
+    store_key = StoreKey.generate()  # 판정 기록·확인서 보관 저장 시 암호화(core 만)
+    deleg = SigningKey.generate(delegation.KEY_ID)  # control → core 읽기 위임 서명(control 만, 공개키는 core 링)
 
     templates, slot_types = CatalogStore.load_sources()
     catalog = {"templates": [sign_object(catalog_admin, t) for t in templates], "slot_types": [sign_object(catalog_admin, s) for s in slot_types]}
@@ -122,6 +147,8 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     write_json(core / "keys" / "inst_cert_signing.json", inst_cert.to_record())
     write_json(core / "keys" / config.SHARED_BOUNDARY_KEY_FILE, boundary.to_record())
     write_json(core / "keys" / "hmac_key.json", {"key": b64(hmac_master)})
+    write_json(core / "keys" / config.STORE_KEY_FILE, store_key.to_record())
+    write_json(core / "rings" / delegation.RING_FILE, [deleg.verify_key().to_record()])
     write_json(core / "rings" / "catalog_admin.json", [catalog_admin.verify_key().to_record()])
     write_json(core / "rings" / "classifier.json", [classifier.verify_key().to_record()])
     write_json(core / "rings" / "users.json", [u.verify_key().to_record() for u in users])
@@ -174,11 +201,14 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     write_json(control / "oidc" / "jwks.json", issuer_jwks)
     write_json(control / "oidc" / "config.json", {"issuer": issuer.ISSUER, "audience": issuer.AUDIENCE, "algorithms": [issuer.ALGORITHM], "allowed_roles": ["n2sf-user", "n2sf-admin"]})
     write_json(control / "keys" / "actor_hmac.json", {"key": b64(os.urandom(32))})
+    write_json(control / "keys" / delegation.KEY_FILE, deleg.to_record())
     (out / "relay").mkdir(parents=True)
     write_json(out / "issuer" / issuer.KEY_FILE, issuer_private)
     write_json(out / "admin" / "keys" / "policy_signing.json", policy_admin.to_record())
     for live in ("policy_live", "obs", "control_data"):  # Compose 가 붙이는 쓰기 폴더(운영 중 정책, 시험 관측, control 이력)
         (out / live).mkdir(parents=True, exist_ok=True)
+    for service in RUNTIME_SERVICES:  # 재전송 장부 쓰기 폴더(R2-L1)
+        (out / "runtime" / service).mkdir(parents=True, exist_ok=True)
 
     decisive = [r["spec"]["rule_id"] for r in baseline["rules"] if r["strength"] == "DECISIVE"]
     return {
@@ -208,7 +238,8 @@ def main() -> None:
     print("  결정 규칙: " + ", ".join(summary["decisive_rules"]))
     print(f"  정책 묶음: {summary['policy_version']} (경로 ② 실험 정책 {'켬' if summary['experimental_ohttp_only'] else '끔'})")
     print(f"  공용 경계 키: {summary['boundary_kid']} ({'받은 기관 공용 파일' if shared else '새로 만듦'})")
-    print(f"  영역별 폴더: {args.out}/core, dlp, egress, node, node_int, terminal, relay, issuer, admin, pathmon, control")
+    print(f"  영역별 폴더: {args.out}/core, dlp, egress, node, node_int, terminal, relay, issuer, admin, pathmon, control, runtime")
+    print("  단말 토큰은 단말 밖에서 발급한다: python -m lab.tools.token env (발급자 열쇠는 issuer 폴더에만, 단말에 붙이지 않는다)")
 
 
 if __name__ == "__main__":

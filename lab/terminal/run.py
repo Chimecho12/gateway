@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from lab.terminal.client import ACTION_KO, Terminal
+from lab.terminal.client import ACTION_KO, MissingToken, Terminal
 from lab.terminal.scenarios import BY_ID, SCENARIOS, Scenario
 
 
@@ -42,14 +42,18 @@ def run_one(t: Terminal, s: Scenario, verbose: bool = True) -> bool:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("scenario", nargs="?", default="list")
-    parser.add_argument("--experimenter", action="store_true", help="시험 발급자 토큰에 실험자 역할을 포함한다")
+    parser.add_argument("--experimenter", action="store_true", help="실험자 역할 토큰(N2SF_TOKEN_EXPERIMENTER)을 쓴다")
     args = parser.parse_args()
     arg = args.scenario
     if arg == "list":
         for s in SCENARIOS:
             print(f"{s.sid}  {s.title}" + (f"   [사전 설정: {s.requires}]" if s.requires else ""))
         return
-    t = Terminal(experimenter=args.experimenter)
+    try:
+        t = Terminal(experimenter=args.experimenter)
+    except MissingToken as exc:
+        print(f"토큰 없음: {exc}", file=sys.stderr)
+        sys.exit(2)
     if arg == "basic":
         rows = [(s, run_one(t, s, verbose=False)) for s in SCENARIOS if not s.requires]
         print(f"{'ID':<5}{'기대':<7}{'결과':<6} 제목")

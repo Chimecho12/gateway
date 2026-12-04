@@ -127,9 +127,18 @@ REASON_ORDER = ("UNLABELED", "GRADE_OVER_CEILING", "ADVISORY", "RISK")
 VERDICTS = ("PASS", "HOLD", "BLOCK")
 
 
+# egress 가 송신 결과로 돌려줄 수 있는 코드. core 는 이 집합 밖의 transport_code 를 B-ERR 로 막는다(R2-M3).
+TRANSPORT_CODES = frozenset({"B-PTH", "B-KEY", "B-IDN", "B-ERR", "T-REQ", "T-RES", "T-NET"})
+# 릴레이·노드가 오류 응답(error.code)에 담을 수 있는 코드. 밖의 값은 B-ERR.
+REMOTE_ERROR_CODES = frozenset({"N-SIG", "N-DST", "N-GRD", "N-EXP", "N-RPL", "N-DIG", "T-REQ", "T-RES", "T-NET"})
+
+
 def action_of(codes: list[str]) -> str:
-    """코드 목록에서 최종 처리를 정한다. BLOCK > HOLD > PASS 순으로 우선한다."""
-    actions = {CODES[c].action for c in codes if c in CODES}
+    """코드 목록에서 최종 처리를 정한다. BLOCK > HOLD > PASS 순으로 우선한다.
+    사전에 없는 코드가 하나라도 있으면 BLOCK 이다(모르는 값은 허용하지 않는다, R2-M3)."""
+    if any(c not in CODES for c in codes):
+        return "BLOCK"
+    actions = {CODES[c].action for c in codes}
     if "BLOCK" in actions:
         return "BLOCK"
     if "HOLD" in actions:

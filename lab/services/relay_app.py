@@ -17,16 +17,17 @@ import time
 from pathlib import Path
 
 import httpx
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, Request, Response
 from fastapi.responses import JSONResponse
 
 from backend.common import http as safe_http
 from backend.common.observation import BANNER, ObservationLog, inst_fields, inst_fields_prev, record
+from backend.common.service import make_app
 from lab import config
 from lab.services.admin import loopback_only
 
 MODES = {"normal", "tamper_request", "tamper_response", "replay", "drop"}
-app = FastAPI(title="relay")
+app = make_app("relay")  # 본문 상한 512KiB, 자동 문서 끔(R2-M5, R2-L5)
 state = {"mode": "normal", "observed": []}
 OBSERVER_ID = config.OBSERVER_ID or "relay-lab-1"
 observations = ObservationLog(Path(config.OBS_DIR) / f"{OBSERVER_ID}.jsonl" if config.OBS_DIR else None)

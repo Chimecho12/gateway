@@ -1,18 +1,22 @@
 """pathmon: 경로 관제(8086, 경계 VM 내부망 전용). 판정 경로가 아니다(받는 쪽이 죽어도 요청 처리는 계속된다).
 
-core·egress 의 텔레메트리 이벤트 v1 을 받아 집계하고 위험 규칙(PC01·PC02)을 평가한다.
+core·egress 의 텔레메트리 이벤트 v2 를 받아 집계하고 위험 규칙(PC01·PC02)을 평가한다.
+이벤트 인증(R2-M2·R2-L1): 출처별 HMAC 이 전송 시각 헤더(x-n2sf-event-sent-at)를 덮고, 신선도는 그 전송 시각으로 본다.
+같은 서명은 재전송 장부(N2SF_RUNTIME_DIR 의 파일 장부, 없으면 재시작 울타리)로 한 번만 받는다.
 자동 동작은 닫는 방향만 적용한다: PC02 는 상태 파일에 정지를 쓰고 core 는 다음 요청부터 B-APV 로 막는다.
 재개·릴레이 전환·핀 갱신은 제안만 만들고 적용하지 않는다(control 의 관리자 승인·서명).
 
 엔드포인트(모두 원문·식별자 원값 없음)
-  POST /v1/events                  이벤트 v1 받기(core·egress)
+  POST /v1/events                  이벤트 v2 받기(core·egress)
   GET  /v1/flow                    흐름도: 구간·릴레이·목적지 집계와 상태색, 구간별 '누가 무엇을 보는가'
   GET  /v1/requests                최근 요청 참조값 목록(request_ref, 마지막 판정, 코드)
   GET  /v1/requests/{request_ref}  요청 추적: 단계별 결과·코드·통제 ID·key_id·릴레이
   GET  /v1/ohttp                   OHTTP 상태: key_id, KEM·KDF·AEAD, 핀 상태, message/ohttp-req·res 건수, 비캡슐 응답 수
   GET  /v1/rules                   위험 규칙 PC01~PC09 상태
   GET  /v1/actions                 자동 동작 기록(닫는 방향만)과 제안(여는 방향, 미적용)
-  GET  /v1/alerts                  규칙 발화 기록(요청 참조값·코드·정책 버전)
+  GET  /v1/alerts                  규칙 발화 기록(요청 참조값·코드·정책 버전, PC01 은 사용자 참조값별 창마다 한 번과 묶인 건수)
+  GET  /v1/delivery                텔레메트리 전달 상태: core·egress 발행기의 사유별 버림 건수, 바로 보낸 정지 이벤트 수,
+                                   pathmon 의 사유별 거부 건수와 재전송 장부 상태(R2-M2)
   GET  /v1/pathmon/...             위 읽기 API 의 별칭(control 중계와 같은 경로, 경로 관제 화면용)
   GET  /ui/pathctl/                경로 관제 화면(frontend/dist 정적 파일, N2SF_UI_DIR). 관리 대시보드는 내지 않는다.
   GET  /healthz
@@ -25,28 +29,31 @@ from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+import httpx
+from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from backend.common import http as safe_http
 from backend.common.canonical import sha256_hex
 from backend.common.policy import load_bundle
 from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
-from backend.common.telemetry import SIGNATURE_HEADER, SOURCE_HEADER, EventAuthenticator
+from backend.common.service import make_app
+from backend.common.telemetry import SENT_AT_HEADER, SIGNATURE_HEADER, SOURCE_HEADER, EventAuthenticator
 from backend.common.webui import StaticUI
 from backend.pathmon.monitor import Pathmon
 from lab import config
-from lab.services.runtime import load_event_keys
+from lab.services.runtime import ledger, load_event_keys
 from lab.store import load_ring, read_json
 
 MAX_EVENT_BYTES = 16 * 1024
-app = FastAPI(title="pathmon")
+app = make_app("pathmon")
 _parts: dict = {}
 ui = StaticUI(Path(os.environ["N2SF_UI_DIR"]) if os.environ.get("N2SF_UI_DIR") else None, ("pathctl",))
 
 
 @lru_cache(maxsize=1)
 def event_authenticator(state: Path) -> EventAuthenticator:
-    return EventAuthenticator(load_event_keys(state))
+    return EventAuthenticator(load_event_keys(state), ledger("telemetry"))
 
 
 def monitor() -> Pathmon:
@@ -65,7 +72,8 @@ def monitor() -> Pathmon:
 @app.get("/healthz")
 async def healthz():
     m = monitor()
-    return {"ok": True, "policy_version": m.policy().policy_version, "status_file": m.rules.status_path is not None, **m.stats()}
+    return {"ok": True, "policy_version": m.policy().policy_version, "status_file": m.rules.status_path is not None, **m.stats(),
+            "events": event_authenticator(config.STATE_DIR).stats()}
 
 
 @app.post("/v1/events")
@@ -79,7 +87,7 @@ async def events(request: Request):
         if len(raw) + len(chunk) > MAX_EVENT_BYTES:
             return JSONResponse({"accepted": False}, status_code=413)
         raw.extend(chunk)
-    event = event_authenticator(config.STATE_DIR).verify(source, signature, bytes(raw))
+    event = event_authenticator(config.STATE_DIR).verify(source, signature, bytes(raw), request.headers.get(SENT_AT_HEADER, ""))
     if event is None:
         return JSONResponse({"accepted": False}, status_code=401)
     ok = monitor().ingest(event)
@@ -135,7 +143,30 @@ async def alerts(limit: int = 100):
     return {"alerts": list(monitor().rules.hit_log)[-max(1, min(limit, 500)):]}
 
 
-ALIASES = {"flow": flow, "ohttp": ohttp, "rules": rules, "actions": actions}
+SOURCES = {"core": "CORE_URL", "egress": "EGRESS_URL"}
+
+
+async def _emitter_stats(base: str) -> dict | None:
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            r = await safe_http.arequest(client, "GET", f"{base.rstrip('/')}/healthz", max_bytes=64 * 1024)
+        tel = r.json().get("telemetry") if r.status_code == 200 else None
+    except safe_http.ERRORS:
+        return None
+    if not isinstance(tel, dict):
+        return None
+    keep = ("url_set", "queued", "dropped", "dropped_by_reason", "urgent_sent", "invalid")
+    return {k: tel.get(k) for k in keep}
+
+
+@app.get("/v1/delivery")
+async def delivery():
+    """텔레메트리 전달 상태(R2-M2). 관제는 판정 경로가 아니므로 버림은 여기서 보이고, 정지 이벤트는 바로 보낸다."""
+    emitters = {source: await _emitter_stats(getattr(config, attr)) for source, attr in SOURCES.items()}
+    return {"emitters": emitters, "receiver": event_authenticator(config.STATE_DIR).stats(), "collector": monitor().stats()}
+
+
+ALIASES = {"flow": flow, "ohttp": ohttp, "rules": rules, "actions": actions, "delivery": delivery}
 
 
 @app.get("/v1/pathmon/{view}")
