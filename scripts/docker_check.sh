@@ -23,23 +23,30 @@ FAIL=0
 T0=$(date +%s)
 step() { local name="$1" rc="$2"; if [ "$rc" -eq 0 ]; then echo "[통과] $name"; else echo "[실패] $name"; FAIL=$((FAIL+1)); fi; }
 elapsed() { echo "$(( $(date +%s) - T0 ))s"; }
+source scripts/check_cleanup.sh
 
 project_ids() {
-  docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" -q
+  docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" "$@" -q
 }
 down() {
-  local ids id marker
+  local ids owned marker
   [ -s "$WORK/owner" ] || { echo "정리 거부: 실행 표식이 없다"; return 1; }
-  marker=$(cat "$WORK/owner")
+  marker=$(cat "$WORK/owner") || return 1
+  [ -n "$marker" ] || return 1
   export N2SF_CHECK_OWNER="$marker"
   ids=$(project_ids) || return 1
-  for id in $ids; do
-    if [ "$(docker inspect -f '{{index .Config.Labels "n2sf.check.owner"}}' "$id")" != "$marker" ]; then
-      echo "정리 거부: 프로젝트에 실행 표식이 다른 컨테이너가 있다"
-      return 1
-    fi
-  done
-  $DC down >/dev/null 2>&1 && rm -rf "$WORK"
+  owned=$(project_ids --filter "label=n2sf.check.owner=$marker") || return 1
+  if [ "$ids" != "$owned" ]; then
+    echo "정리 거부: 프로젝트에 실행 표식이 다른 컨테이너가 있다"
+    return 1
+  fi
+  $DC down >/dev/null 2>&1 || return 1
+  ids=$(project_ids) || return 1
+  if [ -n "$ids" ]; then
+    echo "정리 실패: $COMPOSE_PROJECT_NAME 컨테이너가 남았다"
+    return 1
+  fi
+  rm -rf "$WORK"
 }
 if [ "${1:-}" = "--down" ]; then
   down || exit 1
@@ -52,8 +59,7 @@ cleanup() {
     echo "N2SF_KEEP_UP=1: 띄운 채로 둔다. 화면 http://127.0.0.1:8087/ui/admin/ , 내리기: bash scripts/docker_check.sh --down"
   else
     down || return 1
-    left=$(project_ids | wc -l)
-    echo "정리: $COMPOSE_PROJECT_NAME 컨테이너 ${left// /}개 남음, $WORK 삭제"
+    echo "정리: $COMPOSE_PROJECT_NAME 컨테이너 0개 남음, $WORK 삭제"
   fi
 }
 
@@ -63,7 +69,7 @@ if [ -n "$(project_ids)" ] || [ -e "$WORK" ]; then
   echo "[실패] $COMPOSE_PROJECT_NAME 프로젝트나 검증 폴더가 이미 있다"
   echo "=== docker_check 결과 fail=1"; exit 1
 fi
-if curl -s -o /dev/null --max-time 2 http://127.0.0.1:8087/healthz; then
+if curl -s --max-time 2 http://127.0.0.1:8087/healthz >/dev/null; then
   echo "[실패] 127.0.0.1:8087 을 다른 프로세스가 쓰고 있다(local_up.sh 를 먼저 내린다)"
   echo "=== docker_check 결과 fail=1"; exit 1
 fi
@@ -72,7 +78,7 @@ mkdir "$WORK" || exit 1
 N2SF_CHECK_OWNER=$("$PY" -c 'import uuid; print(uuid.uuid4().hex)') || exit 1
 export N2SF_CHECK_OWNER
 printf '%s\n' "$N2SF_CHECK_OWNER" > "$WORK/owner"
-trap cleanup EXIT
+trap 'finish_check "$?" docker_check' EXIT
 mkdir "$WORK/audit"
 
 # 1) 새 상태
@@ -110,6 +116,19 @@ for c in $IDS; do
   case "$line" in "10001:10001|true|[ALL]|[no-new-privileges:true]") ;; *) echo "  하드닝 위반 $name $line"; hard=1 ;; esac
 done
 step "모든 앱 컨테이너 uid 10001·read_only·cap_drop ALL·no-new-privileges" $hard
+docker exec "$(svc_id gateway_core)" python3 -c "
+import errno, tempfile
+try:
+    with tempfile.TemporaryFile(dir='/policy'):
+        pass
+except OSError as exc:
+    if exc.errno != errno.EROFS:
+        raise
+else:
+    raise SystemExit('core 가 정책 묶음 폴더에 쓸 수 있다')
+with tempfile.TemporaryFile(dir='/data/policy-status'):
+    pass"
+step "core 정책 묶음 읽기 전용 및 정지 상태 폴더 쓰기 확인" $?
 docker exec "$CONTROL_ID" python3 -c "import os,sys; sys.exit(0 if os.getuid()==10001 else 1)"; step "컨테이너 안 실행 사용자 uid 10001" $?
 docker exec "$TERMINAL_ID" python3 -c "
 import os, sys
@@ -175,5 +194,4 @@ echo "  판정 기록 API: 관리자 $c_admin(${n}건), 사용자 $c_user, 토�
 unset N2SF_TOKEN N2SF_TOKEN_EXPERIMENTER N2SF_TOKEN_ADMIN N2SF_TOKEN_ADMIN_AUTHOR
 
 echo "걸린 시간 $(elapsed)"
-echo "=== docker_check 결과 fail=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -228,7 +228,7 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     iam.mkdir(parents=True, exist_ok=True)
     lines = [f"{env}={secrets.token_urlsafe(24)}" for env in KEYCLOAK_PASSWORD_ENV.values()]
     (iam / "keycloak.env").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    for live in ("policy_live", "obs", "control_data"):  # Compose 가 붙이는 쓰기 폴더(운영 중 정책, 시험 관측, control 이력)
+    for live in ("policy_live", "policy_status", "obs", "control_data"):
         (out / live).mkdir(parents=True, exist_ok=True)
     for service in RUNTIME_SERVICES:  # 재전송 장부 쓰기 폴더(R2-L1)
         (out / "runtime" / service).mkdir(parents=True, exist_ok=True)

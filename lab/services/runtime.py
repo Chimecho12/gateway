@@ -14,7 +14,7 @@ from backend.common import xcert
 from backend.common.delegation import RING_FILE as DELEGATION_RING_FILE
 from backend.common.delegation import DelegationVerifier
 from backend.common.policy import load_bundle
-from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher, floor_path, status_mark
+from backend.common.policy_live import BUNDLE_FILE, BundleWatcher, floor_path, status_mark
 from backend.common.refs import InstitutionRefs
 from backend.common.replay import ReplayLedger, ledger_for
 from backend.common.sealed import StoreKey
@@ -83,7 +83,7 @@ def _csv(value: str) -> tuple[str, ...]:
     return tuple(v.strip() for v in value.split(",") if v.strip())
 
 
-def oidc_config(state: Path) -> OidcConfig:
+def oidc_config(state: Path, *, control: bool = False) -> OidcConfig:
     """환경 변수가 있으면 그것(실제 Keycloak), 없으면 provision 이 쓴 시험 발급자 값."""
     local = read_json(state / "oidc" / "config.json")
     jwks_url = config.OIDC_JWKS_URL or None
@@ -96,6 +96,7 @@ def oidc_config(state: Path) -> OidcConfig:
         jwks=None if jwks_url else read_json(state / "oidc" / "jwks.json"),
         jwks_pins=_csv(config.OIDC_JWKS_PINS),
         jwks_allow_http=config.OIDC_JWKS_HTTP,
+        authorized_parties=_csv(config.CONTROL_OIDC_AZP if control else config.OIDC_AZP),
     )
 
 
@@ -114,9 +115,11 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
     policy_ring = load_ring(state / "rings" / "policy.json")
     bundle = load_bundle(read_json(state / "policy" / "policy_bundle.json"), policy_ring)
     live = Path(config.POLICY_LIVE_DIR) if config.POLICY_LIVE_DIR else None
-    status_path = (live or state / "policy") / STATUS_FILE
+    status_path = config.policy_status_path(state)
     watch = BundleWatcher(live / BUNDLE_FILE, policy_ring, bundle, floor_path(config.RUNTIME_DIR)) if live else None
-    policy = PolicyStore(bundle, load_resume_ring(state), status_path, watch, mark=status_mark(config.RUNTIME_DIR))
+    failures = Path(config.RUNTIME_DIR) / "pc02-pending.json" if config.RUNTIME_DIR else None
+    policy = PolicyStore(bundle, load_resume_ring(state), status_path, watch, mark=status_mark(config.RUNTIME_DIR),
+                         failure_path=failures)
     store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR, load_store_key(state))
     telemetry = build_telemetry(state, "core")
     pipeline = GatewayPipeline(

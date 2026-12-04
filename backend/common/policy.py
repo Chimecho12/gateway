@@ -170,7 +170,8 @@ def read_status(path: Path) -> list[dict]:
     if not path.exists():
         return []
     doc = json.loads(path.read_text(encoding="utf-8"))
-    if doc.get("status_version") not in (STATUS_VERSION, *LEGACY_STATUS_VERSIONS) or not isinstance(doc.get("entries"), list):
+    if (not isinstance(doc, dict) or doc.get("status_version") not in (STATUS_VERSION, *LEGACY_STATUS_VERSIONS)
+            or not isinstance(doc.get("entries"), list)):
         raise PolicyError("목적지 상태 파일 형식 오류")
     return doc["entries"]
 
@@ -241,7 +242,7 @@ def append_status(
     entries.append(entry)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = json.dumps({"status_version": STATUS_VERSION, "entries": entries}, ensure_ascii=False, indent=1).encode("utf-8")
-    atomic_write(path, data, still_held=still_held)  # 임시 파일 + fsync + os.replace
+    atomic_write(path, data, still_held=still_held, durable=True)
     return entry
 
 
@@ -267,14 +268,16 @@ class StatusMark:
             if not is_chained(entries) or len(entries) < self.seq or hash_obj(entries[self.seq - 1]) != self.hash:
                 return False
         if entries and is_chained(entries) and len(entries) > self.seq:
-            self.seq, self.hash = len(entries), hash_obj(entries[-1])
+            seq, digest = len(entries), hash_obj(entries[-1])
             if self.path is not None:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write(self.path, json.dumps({"seq": self.seq, "hash": self.hash}).encode("utf-8"))
+                atomic_write(self.path, json.dumps({"seq": seq, "hash": digest}).encode("utf-8"), durable=True)
+            self.seq, self.hash = seq, digest
         return True
 
 
-def effective_status(bundle: PolicyBundle, entries: list[dict], ring: KeyRing, mark: StatusMark | None = None) -> dict[str, str]:
+def effective_status(bundle: PolicyBundle, entries: list[dict], ring: KeyRing, mark: StatusMark | None = None,
+                     *, applied: dict[str, dict] | None = None) -> dict[str, str]:
     """정책 묶음 상태 위에 상태 파일을 차례로 적용한다. ring 은 재개 검증 링(재개 전용 열쇠)만 넘긴다.
 
     서명 없는 재개, 다른 정책 판의 항목은 무시한다. 판 3 사슬이 끊겼거나 mark 가 롤백을 잡으면 모든 목적지를 정지로 본다.
@@ -291,4 +294,8 @@ def effective_status(bundle: PolicyBundle, entries: list[dict], ring: KeyRing, m
             status[dest_id] = "suspended"
         elif chained and e.get("status") == "active" and e.get("typ") == STATUS_TYP and verify_object(ring, e):
             status[dest_id] = "active"
+        else:
+            continue
+        if applied is not None:
+            applied[dest_id] = e
     return status

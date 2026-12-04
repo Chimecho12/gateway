@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -35,7 +36,7 @@ from backend.common import http as safe_http
 from backend.common.canonical import canonical_json, hmac_hex
 from backend.common.codes import dictionary, explain
 from backend.common.oidc import AuthError
-from backend.common.policy import Destination
+from backend.common.policy import Destination, PolicyError
 from backend.common.service import make_app
 from backend.common.schema import versions as schema_versions
 from backend.gateway.core.pipeline import RECORD_VERSION, RequestMeta, SendResult
@@ -84,15 +85,19 @@ async def send(dest: Destination, envelope: dict, path_mode: str) -> SendResult:
 @app.get("/healthz")
 async def healthz():
     assert runtime is not None
-    policy = runtime.policy.current()
+    try:
+        policy = await asyncio.to_thread(runtime.policy.current)
+    except (OSError, ValueError, PolicyError):
+        policy = None
     return {
-        "ok": True,
-        "policy_version": policy.policy_version,
-        "scope_version": policy.scope_version,
+        "ok": policy is not None,
+        "policy_version": policy.policy_version if policy is not None else None,
+        "scope_version": policy.scope_version if policy is not None else None,
         "registry_snapshot": runtime.registry.snapshot_hash[:16],
         "schemas": schema_versions(),
         "telemetry": runtime.telemetry.stats(),
         "store": runtime.store.stats(),
+        "pc02": runtime.policy.suspension_stats(),
         "import_nonces": runtime.pipeline.importer.nonces.stats(),
     }
 

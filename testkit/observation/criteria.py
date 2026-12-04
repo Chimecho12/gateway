@@ -1,6 +1,7 @@
-"""측정 전에 고정한 판정 기준(FR-TST-05 발표 전 축소판, O01, O01+). docs/observation/criteria.md 와 같아야 한다(시험이 대조).
+"""관측 판정 기준(FR-TST-05 발표 전 축소판, O01, O01+).
+2판은 1판의 경로 ③ 미충족 결과를 본 뒤 정의를 바꿨다. docs/observation/criteria.md 와 시험에서 대조한다.
 
-바꾸려면 측정 전에 이 파일과 criteria.md 를 함께 고치고 FIXED_AT 을 새로 적는다. 결과를 본 뒤 기준을 고치지 않는다.
+다음 판의 정의와 FIXED_AT 은 criteria.md 와 함께 먼저 커밋한다. 측정 결과와 이전 판정 비교는 후속 커밋에 남긴다.
 
 2판(EDITION 2): 기관 식별 필드를 부록 9 조건 C3 와 FR-CRT-04 의 정의에 맞추고(backend.common.observation.inst_fields),
 1판으로 센 값(inst_fields_prev)을 같은 표의 '이전 기준' 열로 함께 적는다. FR-TST-05 의 O1·O2 판정 기준을 더했다.
@@ -23,7 +24,7 @@ AT01 = {
     "O0": ("at_chance", "1/N 근처", "Wilson 95% 구간이 1/N 을 포함"),
 }
 AN01 = ("near_one", "a ≈ 1(조건 C3 위반이면 이점이 사라짐)", "Wilson 95% 하한 > 1/N, a ≥ 0.9")
-# 2판에서 더함(측정 전): 경로 ③ 의 확인서 구성 비교. 기관 2곳이 같은 공용 경계 키·같은 릴레이·같은 OHTTP 키 설정을 쓴다.
+# 2판에서 더함: 경로 ③ 의 확인서 구성 비교. 기관 2곳이 같은 공용 경계 키·같은 릴레이·같은 OHTTP 키 설정을 쓴다.
 FR_TST_05 = {
     "O1": ("above_chance", "1에 가까움(부록 7 AT01)", "Wilson 95% 하한 > 1/N"),
     "O2": ("at_chance", "1/N 근처", "Wilson 95% 구간이 1/N 을 포함"),

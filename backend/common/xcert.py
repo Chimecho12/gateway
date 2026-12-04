@@ -7,7 +7,9 @@
   넣지 않고 cert_commitment 안에만 둔다(FR-CRT-04, 부록 9 조건 C3). 스키마가 additionalProperties false 로 막고,
   FORBIDDEN_FIELDS 로 이름을 한 번 더 확인한다.
 - cert_commitment = SHA-256(c_salt || JCS(서명된 내부 확인서)). c_salt 는 요청마다 32바이트 무작위이며
-  기관(경계 VM core)의 내부 확인서 보관소에만 둔다(FR-CRT-05). 반입 판정 때 열어 내부 확인서와 대조한다.
+  기관(경계 VM core)의 내부 확인서 보관소에만 둔다(FR-CRT-05). 반입 때 디렉터리 저장소의 봉인 행을 다시 읽는다.
+  메모리 저장소는 복사본을 쓴다. 열기는 송신과 반입 사이의 보관소 훼손·누락을 확인한다.
+  노드 응답의 변조는 xcert_hash, 요청 결속, 응답 해시 대조로 확인한다.
 - boundary_sig = base64url(Ed25519(JCS(boundary_sig 를 뺀 객체))). 승인된 기관 게이트웨이들이 함께 쓰는
   공용 경계 키로 서명하고 boundary_kid 에 그 키 ID 를 적는다(FR-CRT-06). 기관별 키로 서명한 확인서는 거부한다.
 - issued_at 은 10초 단위로 내리고 expires_at = issued_at + TTL_SECONDS 다. 유효기간 길이·dest_id·grade_ceiling·

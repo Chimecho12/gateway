@@ -24,6 +24,8 @@ FAIL=0
 T0=$(date +%s)
 step() { local name="$1" rc="$2"; if [ "$rc" -eq 0 ]; then echo "[통과] $name"; else echo "[실패] $name"; FAIL=$((FAIL+1)); fi; }
 elapsed() { echo "$(( $(date +%s) - T0 ))s"; }
+source scripts/check_cleanup.sh
+created_nets=()
 vmdc() { echo "docker compose -p n2sf-sim-$1 -f docker-compose.yml -f deploy/vm/$1/compose.override.yml -f deploy/vm/sim/$1.yml --env-file deploy/vm/$1/.env.example --env-file deploy/vm/sim/$1.env"; }
 declare -A CID GID  # [vm/서비스] → 컨테이너 ID, [모의 서비스] → 컨테이너 ID. compose ps 는 한 번에 수 초라 기동 뒤 한 번만 읽는다
 load_ids() { local vm="$1" line; while IFS='=' read -r svc id; do [ -n "$svc" ] && CID[$vm/$svc]=$id; done < <($(vmdc "$vm") ps --format '{{.Service}}={{.ID}}' 2>/dev/null); }
@@ -45,24 +47,30 @@ pm() {
 }
 cleanup() {
   # gw 의 zone_b 망에는 모의 컨테이너도 붙어 있어 모의를 먼저 내린 뒤 gw 를 내린다. 나머지 VM 은 함께
-  for vm in term relay node; do $(vmdc "$vm") down -v --remove-orphans >/dev/null 2>&1 & done
-  $GUARD down -v --remove-orphans >/dev/null 2>&1
-  $(vmdc gw) down -v --remove-orphans >/dev/null 2>&1
-  wait
-  for n in $NETS; do docker network rm "${n%%:*}" >/dev/null 2>&1; done
-  rm -rf "$WORK"
-  left=$(docker ps -a --format '{{.Names}}' | grep -c '^n2sf-sim-')
-  nets=$(docker network ls --format '{{.Name}}' | grep -c '^n2sf-sim-')
-  echo "정리: n2sf-sim 컨테이너 $left개·망 $nets개 남음, $WORK 삭제"
+  local vm pid net remaining_containers remaining_networks failed=0
+  local jobs=()
+  for vm in term relay node; do
+    $(vmdc "$vm") down --remove-orphans >/dev/null 2>&1 & jobs+=("$!")
+  done
+  $GUARD down --remove-orphans >/dev/null 2>&1 || failed=1
+  $(vmdc gw) down --remove-orphans >/dev/null 2>&1 || failed=1
+  for pid in "${jobs[@]}"; do wait "$pid" || failed=1; done
+  for net in "${created_nets[@]}"; do docker network rm "$net" >/dev/null 2>&1 || failed=1; done
+  remaining_containers=$(docker ps -a --format '{{.Names}}') || failed=1
+  remaining_networks=$(docker network ls --format '{{.Name}}') || failed=1
+  if grep -q '^n2sf-sim-' <<< "$remaining_containers" || grep -q '^n2sf-sim-' <<< "$remaining_networks"; then failed=1; fi
+  [ "$failed" -eq 0 ] && rm -rf "$WORK" || return 1
+  echo "정리: n2sf-sim 컨테이너 0개·망 0개 남음, $WORK 삭제"
 }
 
 echo "=== multivm_sim 시작 $(date -u +%Y-%m-%dT%H:%M:%SZ) (모의: VM 대신 compose 프로젝트, macvlan 대신 internal 브리지)"
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo "[실패] Docker 엔진에 닿지 않는다"; echo "=== multivm_sim 결과 fail=1"; exit 1; }
-if [ -n "$(docker ps -a --format '{{.Names}}' | grep '^n2sf-sim-')" ] || [ -n "$(docker network ls --format '{{.Name}}' | grep '^n2sf-sim-')" ]; then
+if [ -e "$WORK" ] || [ -n "$(docker ps -a --format '{{.Names}}' | grep '^n2sf-sim-')" ] || [ -n "$(docker network ls --format '{{.Name}}' | grep '^n2sf-sim-')" ]; then
   echo "[실패] 이전 모의가 남아 있다(docker compose -p n2sf-sim-<vm> down 으로 먼저 정리)"; echo "=== multivm_sim 결과 fail=1"; exit 1
 fi
-trap cleanup EXIT
-rm -rf "$WORK"
+mkdir -p .run
+mkdir "$WORK" || exit 1
+trap 'finish_check "$?" multivm_sim' EXIT
 
 # 1) 관리 PC 에서 provision → VM 별로 나누기 → 배치 검사
 "$PY" -m lab.tools.provision --out "$WORK/master" >/dev/null; step "provision(관리 PC 역할 master)" $?
@@ -78,7 +86,11 @@ for n in $NETS; do
     n2sf-sim-nat|n2sf-sim-new) mode="-o com.docker.network.bridge.enable_ip_masquerade=false" ;;  # guard 넘기기 기준 확인용(기본 경로는 지운다)
     *) mode="--internal" ;;
   esac
-  docker network create $mode --subnet "$sub" --gateway "$gw" "$name" >/dev/null || nbad=1
+  if id=$(docker network create $mode --subnet "$sub" --gateway "$gw" "$name"); then
+    created_nets+=("$id")
+  else
+    nbad=1
+  fi
 done
 step "VM 사이 망 만들기(internal 브리지 pub·ext·cloud·mgmt, guard 확인용 nat·new)" $nbad
 ( docker compose -f docker-compose.yml build >/dev/null 2>&1; echo $? > "$WORK/build_app.rc" ) &
@@ -89,7 +101,7 @@ step "모의 도구 이미지 n2sf-nettools:local(캐시)" "$(cat "$WORK/build_g
 for vm in $VMS; do ( $(vmdc "$vm") up -d --wait --wait-timeout 240 >/dev/null 2>&1; echo $? > "$WORK/up_$vm.rc" ) & done
 wait
 for vm in $VMS; do step "VM 모의 n2sf-sim-$vm 기동" "$(cat "$WORK/up_$vm.rc" 2>/dev/null || echo 1)"; done
-if [ "$FAIL" -ne 0 ]; then echo "=== multivm_sim 결과 fail=$FAIL"; exit 1; fi
+if [ "$FAIL" -ne 0 ]; then exit 1; fi
 for vm in $VMS; do load_ids "$vm"; echo "  $vm: $(for k in "${!CID[@]}"; do [ "${k%%/*}" = "$vm" ] && echo "${k#*/}"; done | sort | tr '\n' ' ')"; done
 echo "  기동까지 $(elapsed)"
 # gw 호스트 모의는 앱 경로와 무관하므로(앱 컨테이너에 그쪽 경로가 없다) 회귀 22건과 함께 미리 띄워 둔다. guard 는 6) 에서 적용
@@ -184,5 +196,4 @@ gp newpeer "금지: 새 NIC(enp0s16, 규칙에 이름 없음) → NAT·공공망
 gp gwhost "금지: gw 호스트 → NAT·공공망·새 NIC 새 연결" 10.0.2.2=막힘 10.10.1.50=막힘 10.40.1.50=막힘
 
 echo "걸린 시간 $(elapsed)"
-echo "=== multivm_sim 결과 fail=$FAIL"
 [ "$FAIL" -eq 0 ]

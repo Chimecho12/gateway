@@ -12,7 +12,7 @@ core·egress의 텔레메트리 이벤트 v2(`backend/common/telemetry.py`)를 �
 | 규칙 | 구현 | 동작 |
 |---|---|---|
 | PC01 평문 격하 | 예 | B-PTH 이벤트를 규칙 적중으로 기록(이벤트·정책 판 포함). 차단 자체는 egress TransportGuard 가 이미 했다 |
-| PC02 처리 출처 위반 | 예 | 반입 판정 D-FNO 또는 D-DRF 1건이면 core가 관제 전송 전에 목적지를 정지한다(정책 `auto_rules.suspend_on`). pathmon은 받은 이벤트를 표시하고 재개를 제안한다. control의 승인과 재개 전용 서명이 있어야 다시 송신할 수 있다 |
+| PC02 처리 출처 위반 | 예 | 반입 판정 D-FNO 또는 D-DRF 1건이면 core가 관제 전송 전에 목적지를 정지한다(정책 `auto_rules.suspend_on`). pathmon은 저장된 상태를 확인해 `applied_by`에 적용 주체를 표시하고 재개를 제안한다. control의 승인과 재개 전용 서명이 있어야 다시 송신할 수 있다 |
 | PC03~PC09 | 아니오 | `state: not_implemented` 로 보인다 |
 
 자동 동작은 닫는 쪽(정지·차단)만 할 수 있다. `AutoAction` 은 여는 동작을 만들면 예외를 내고, 여는 동작(`ControlProposal`)은 적용하지 않은 제안으로만 남는다.

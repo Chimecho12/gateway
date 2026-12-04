@@ -46,7 +46,8 @@ export interface HistoryRow {
 export function mergeHistory(actions: ActionsView | null, approvals: ApprovalsView | null): HistoryRow[] {
   const out: HistoryRow[] = [];
   for (const a of actions?.auto_actions ?? []) {
-    out.push({ key: `a${a.action_id}`, ts: a.ts, what: `자동 ${KIND[a.kind] ?? a.kind}(${a.rule_id})`, dest: a.dest_id ?? "-", detail: `${a.reason_code} · ${a.result} · ${a.policy_version ?? "-"}` });
+    const actor = a.applied_by ? ` · 적용 주체 ${a.applied_by}` : "";
+    out.push({ key: `a${a.action_id}`, ts: a.ts, what: `자동 ${KIND[a.kind] ?? a.kind}(${a.rule_id})`, dest: a.dest_id ?? "-", detail: `${a.reason_code} · ${a.result}${actor} · ${a.policy_version ?? "-"}` });
   }
   for (const h of approvals?.history ?? []) {
     const p = h.proposal;

@@ -87,7 +87,7 @@ export N2SF_STATE="$PWD/state/terminal" N2SF_CORE_URL=http://127.0.0.1:8080 N2SF
 | 1:10 | O 자료 요청과 흐름도의 OHTTP | `python -m lab.terminal.run A01` → 경로 관제 흐름도 | egress → 릴레이 A 선: "message/ohttp-req N건 · key_id 1", 릴레이 relay-lab-1. 선을 누르면 '누가 무엇을 보는가'(릴레이: 출발 주소·캡슐 크기·시각). OHTTP 상태 탭: KEM 0x0020(X25519), KDF 0x0001, AEAD 0x0001, 핀 일치 |
 | 1:40 | 시험 관측 탭 | 경로 관제 → 시험 관측 | "실제 운영에서는 볼 수 없음" 배너, 릴레이·노드가 본 것 나란히, 릴레이 바이트 비교(① 평문 대 ②③ 캡슐), 2×2 결과판(H a≈1, O0 1/N 근처), AN01, 경로 전환 표 |
 | 2:10 | 실험자 콘솔로 R01 | `python -m lab.tools.ctl node mode model_swap` → `python -m lab.terminal.attack send R01` → `python -m lab.tools.ctl node mode normal` | 판정 BLOCK D-DRF. 흐름도 릴레이 → 노드 선 빨강, 요청 추적에서 반입 판정 단계 D-DRF |
-| 2:30 | 목적지 자동 정지 | 위험·통제 탭. 이어서 `python -m lab.terminal.run A01` | PC02 발화, 자동 동작 "목적지 정지(PC02)", 흐름도 외부 노드 "목적지 정지". 다음 요청은 BLOCK B-APV |
+| 2:30 | 목적지 자동 정지 | 위험·통제 탭의 정책 변경 이력. 이어서 `python -m lab.terminal.run A01` | PC02 발화, "자동 목적지 정지(PC02)", 상세 "core 가 정지 상태를 기록함 · 적용 주체 core". 다음 요청은 BLOCK B-APV |
 | 2:50 | 승인 재개 | 위험·통제 → "ext-ai 재개 요청 작성"(관리자 A) → 같은 토큰으로 "승인" → "토큰 바꾸기"로 관리자 B → "승인" | 같은 계정 승인은 GOV-POL-01로 거부된다. 다른 관리자 승인 뒤 재개 전용 키로 서명한다. `python -m lab.terminal.attack resume ext-ai`로 같은 순서를 실행할 수 있다 |
 | 3:30 | 평문 격하 B-PTH | `python -m lab.tools.policy apply ohttp_required --live state/policy_live` → `python -m lab.terminal.attack pc01`(평문 경로로 정상 요청 1건) | BLOCK B-PTH, 위험·통제 PC01 발화(정책 판 …-ohttp-req), 판정 기록의 policy_version 이 같은 판 |
 | 4:00 | 정리 | `python -m lab.tools.policy apply default --live state/policy_live` | 기본 판에서 외부 송신에 OHTTP 필수 |

@@ -89,15 +89,30 @@ def locked(path: Path, *, timeout: float = 5.0, stale: float = 30.0) -> Iterator
         lock.release()
 
 
-def atomic_write(path: Path, data: bytes, *, still_held: Callable[[], bool] | None = None) -> None:
+def sync_directory(path: Path) -> None:
+    if os.name == "nt":  # Windows 에서는 일반 파일 디스크립터로 디렉터리를 열 수 없다.
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_write(path: Path, data: bytes, *, still_held: Callable[[], bool] | None = None, durable: bool = False) -> None:
     """임시 파일에 쓰고 fsync 한 뒤 바꿔 넣는다. still_held 가 거짓이면 바꿔 넣지 않고 LockLost."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
-    with tmp.open("wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    if still_held is not None and not still_held():
+    try:
+        with tmp.open("wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if still_held is not None and not still_held():
+            raise LockLost("잠금을 회수당해 쓰기를 버린다")
+        os.replace(tmp, path)
+    except BaseException:
         tmp.unlink(missing_ok=True)
-        raise LockLost("잠금을 회수당해 쓰기를 버린다")
-    os.replace(tmp, path)
+        raise
+    if durable:
+        sync_directory(path.parent)

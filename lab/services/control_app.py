@@ -39,7 +39,7 @@ from backend.common import http as safe_http
 from backend.common.observation import BANNER
 from backend.common.oidc import ADMIN_ROLE, AuthError, TokenVerifier
 from backend.common.policy import load_bundle
-from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher, floor_path, status_mark
+from backend.common.policy_live import BUNDLE_FILE, BundleWatcher, floor_path, status_mark
 from backend.common.service import MAX_BODY_BYTES, make_app
 from backend.common.webui import StaticUI
 from backend.control.approvals import Actor, ApprovalBook, ApprovalError, actor_ref
@@ -69,16 +69,13 @@ def parts() -> dict:
         live = Path(config.POLICY_LIVE_DIR) if config.POLICY_LIVE_DIR else None
         data = Path(config.CONTROL_DATA)
         watch = BundleWatcher(live / BUNDLE_FILE if live else None, ring, bundle, floor_path(data))
-        if live:
-            status_path = live / STATUS_FILE
-        elif config.CORE_STATE:
-            status_path = Path(config.CORE_STATE) / "policy" / STATUS_FILE
-        else:
-            raise RuntimeError("N2SF_POLICY_LIVE_DIR 또는 N2SF_CORE_STATE 가 필요하다")
+        status_path = config.policy_status_path(Path(config.CORE_STATE) if config.CORE_STATE else None)
+        if status_path is None:
+            raise RuntimeError("N2SF_POLICY_STATUS_DIR 또는 N2SF_CORE_STATE 가 필요하다")
         resume_key = load_signing_key(state / "keys" / config.RESUME_KEY_FILE)  # 없으면 관리 API 구성 실패(닫는 방향)
         _parts.update(
             watch=watch,
-            verifier=TokenVerifier(oidc_config(state)),
+            verifier=TokenVerifier(oidc_config(state, control=True)),
             actor_key=base64.b64decode(read_json(state / "keys" / "actor_hmac.json")["key"]),
             book=ApprovalBook(policy=watch.current, ring=load_resume_ring(state), status_path=status_path, signer=lambda: resume_key,
                               history_path=data / "approvals.jsonl", mark=status_mark(data)),

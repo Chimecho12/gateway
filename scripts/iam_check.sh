@@ -16,29 +16,36 @@ fi
 export PYTHON
 PY="$PYTHON"
 WORK=.run/iam_check
-export N2SF_STATE_ROOT="./$WORK/state" S_STORE="./$WORK/audit" COMPOSE_PROJECT_NAME=n2sf-lab
+export N2SF_STATE_ROOT="./$WORK/state" S_STORE="./$WORK/audit" COMPOSE_PROJECT_NAME=n2sf-iam-check
 DC="docker compose -f docker-compose.yml --profile iam"
 CTL=http://127.0.0.1:8087
 FAIL=0
 T0=$(date +%s)
 step() { local name="$1" rc="$2"; if [ "$rc" -eq 0 ]; then echo "[통과] $name"; else echo "[실패] $name"; FAIL=$((FAIL+1)); fi; }
 elapsed() { echo "$(( $(date +%s) - T0 ))s"; }
+source scripts/check_cleanup.sh
+project_ids() {
+  docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" -q
+}
 cleanup() {
+  local left
   unset N2SF_TOKEN N2SF_TOKEN_EXPERIMENTER N2SF_TOKEN_ADMIN N2SF_TOKEN_ADMIN_AUTHOR
-  $DC down -v --remove-orphans >/dev/null 2>&1
-  rm -rf "$WORK"
-  left=$(docker ps -a --filter label=com.docker.compose.project=n2sf-lab -q | wc -l)
-  echo "정리: n2sf-lab 컨테이너 ${left// /}개 남음, $WORK 삭제"
+  $DC down --remove-orphans >/dev/null 2>&1 || return 1
+  left=$(project_ids) || return 1
+  [ -z "$left" ] && rm -rf "$WORK" || return 1
+  echo "정리: $COMPOSE_PROJECT_NAME 컨테이너 0개 남음, $WORK 삭제"
 }
 
 echo "=== iam_check 시작 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo "[실패] Docker 엔진에 닿지 않는다"; echo "=== iam_check 결과 fail=1"; exit 1; }
-if [ -n "$(docker ps -a --filter label=com.docker.compose.project=n2sf-lab -q)" ] || curl -s -o /dev/null --max-time 2 "$CTL/healthz"; then
-  echo "[실패] n2sf-lab 또는 127.0.0.1:8087 이 이미 쓰이고 있다(다른 검증·로컬 모드와 동시에 띄우지 않는다)"
+if [ -n "$(project_ids)" ] || [ -e "$WORK" ] || curl -s --max-time 2 "$CTL/healthz" >/dev/null; then
+  echo "[실패] 검증 프로젝트나 폴더가 남았거나 127.0.0.1:8087 이 쓰이고 있다"
   echo "=== iam_check 결과 fail=1"; exit 1
 fi
-trap cleanup EXIT
-rm -rf "$WORK"; mkdir -p "$WORK/audit"
+mkdir -p .run
+mkdir "$WORK" || exit 1
+trap 'finish_check "$?" iam_check' EXIT
+mkdir "$WORK/audit" || exit 1
 
 "$PY" -m lab.tools.provision --out "$WORK/state" >/dev/null; step "provision(새 상태, lab 계정 비밀번호 무작위 생성)" $?
 mkdir -p "$WORK/state/control_data" "$WORK/state/obs"
@@ -62,9 +69,9 @@ for _ in $(seq 1 90); do
 done
 [ -n "$pins" ]; rc=$?
 step "Keycloak 렐름 준비와 서명 열쇠 지문 확인 ($(elapsed))" "$rc"
-if [ "$rc" -ne 0 ]; then echo "=== iam_check 결과 fail=$FAIL"; exit 1; fi
+if [ "$rc" -ne 0 ]; then exit 1; fi
 if [ -n "${N2SF_EXPECTED_JWKS_PINS:-}" ]; then
-  [ "$pins" = "$N2SF_EXPECTED_JWKS_PINS" ] || { echo "[실패] 독립 설정 지문과 렐름 지문 불일치"; echo "=== iam_check 결과 fail=1"; exit 1; }
+  [ "$pins" = "$N2SF_EXPECTED_JWKS_PINS" ] || { step "독립 설정 지문과 렐름 지문 대조" 1; exit 1; }
   pins="$N2SF_EXPECTED_JWKS_PINS"
 fi
 export N2SF_OIDC_ISSUER=http://keycloak:8080/realms/n2sf N2SF_OIDC_AUDIENCE=n2sf-gateway N2SF_OIDC_ALGORITHMS=RS256 \
@@ -73,7 +80,7 @@ export N2SF_OIDC_ISSUER=http://keycloak:8080/realms/n2sf N2SF_OIDC_AUDIENCE=n2sf
 # 2) 나머지 서비스(core·control 이 Keycloak 을 발급자로)
 $DC up -d --build --wait --wait-timeout 240 >/dev/null 2>&1; rc=$?
 step "서비스 기동(core·control 발급자 = Keycloak, 단말 클레임 필수) ($(elapsed))" "$rc"
-if [ "$rc" -ne 0 ]; then echo "=== iam_check 결과 fail=$FAIL"; exit 1; fi
+if [ "$rc" -ne 0 ]; then exit 1; fi
 CORE_ID=$($DC ps -q gateway_core)
 
 kc() { pw "$2" | docker exec -i "$TERM_ID" python3 -m lab.tools.kc_token token --user "$1" 2>/dev/null; }
@@ -161,5 +168,4 @@ echo "$out" | sed 's/^/  /'
 step "lab-admin 재개 요청·자기 승인 403·lab-admin2 승인 200·active 복귀" $rc
 
 echo "걸린 시간 $(elapsed)"
-echo "=== iam_check 결과 fail=$FAIL"
 [ "$FAIL" -eq 0 ]

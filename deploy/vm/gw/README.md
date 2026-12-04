@@ -19,7 +19,7 @@ sudo sysctl --system >/dev/null && sudo systemctl restart docker
 sudo systemctl enable --now n2sf-guard                                    # gw·term 만
 # 관리 PC 에서 나눈 이 VM 의 상태만 받는다(deploy/README.md '이관 절차'): dist_state/gw/ → state/
 sudo mkdir -p secure/sealed_audit
-sudo chown -R 10001:10001 state/policy_live state/control_data state/runtime secure/sealed_audit
+sudo chown -R 10001:10001 state/policy_status state/control_data state/runtime secure/sealed_audit
 bash deploy/vm/common/clock-sync.sh                                       # 고친 곳 3
 docker compose build && docker compose up -d                              # Keycloak 도 쓰면: docker compose --profile iam up -d
 ```

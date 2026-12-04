@@ -181,6 +181,41 @@ def test_op04_provision_separates_resume_key_and_policy_tool_raises_issue(tmp_pa
 
 # OP05 단말 클레임 필수(R1-L2) ---------------------------------------------------------------------------
 
+def test_op05_oidc_clients_are_configured_independently(tmp_path, monkeypatch):
+    from backend.common.oidc import AuthError, TokenVerifier
+    from lab import config
+    from lab.services.runtime import oidc_config
+    from lab.tools import issuer
+
+    state = tmp_path / "state"
+    provision_mod.provision(ROOT / "lab" / "datasets", state)
+    monkeypatch.setattr(config, "OIDC_AZP", "office-terminal")
+    monkeypatch.setattr(config, "CONTROL_OIDC_AZP", "admin-web, admin-cli")
+    core = TokenVerifier(oidc_config(state / "core"))
+    control = TokenVerifier(oidc_config(state / "control", control=True))
+    key = issuer.load_private(state / "issuer")
+
+    def token(azp):
+        return "Bearer " + issuer.mint(key, "auth-test", ["n2sf-user", "n2sf-admin"],
+                                       extra={"azp": azp, "n2sf_tid": "terminal-test"})
+
+    assert core.verify_terminal(token("office-terminal"), "terminal-test").terminal == "terminal-test"
+    for client in ("admin-web", "admin-cli"):
+        assert "n2sf-admin" in control.verify(token(client)).roles
+        with pytest.raises(AuthError):
+            core.verify_terminal(token(client), "terminal-test")
+    with pytest.raises(AuthError):
+        control.verify(token("office-terminal"))
+
+
+def test_op05_missing_terminal_from_verifier_is_blocked(monkeypatch):
+    from backend.common.oidc import Principal
+
+    w = build_world()
+    monkeypatch.setattr(w.pipeline.core.verifier, "verify_terminal", lambda *_: Principal("user-test", "n2sf-user"))
+    assert w.pipeline.evaluate({}).codes == ["B-AUT"]
+
+
 
 def test_op05_require_terminal_blocks_tokens_without_the_terminal_claim():
     w = build_world()

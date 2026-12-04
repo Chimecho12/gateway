@@ -33,7 +33,7 @@ core 는 단말 요청을 고정 단계(인증 → 단말 상태 → 형식 → 
 - 기관 확인서 키 ID, 세션 연쇄, 정책·등록부·카탈로그 판, 사용자·단말·요청 참조값은 넣지 않는다. 대신 `cert_commitment = SHA-256(c_salt ‖ JCS(내부 확인서))` 로만 가리킨다.
 - c_salt 는 요청마다 32바이트 무작위다. core 의 내부 확인서 보관소(`S_STORE/commitment_salts.jsonl`)에만 두며 판정 기록·읽기 API·텔레메트리에는 넣지 않는다.
 - 서명은 승인된 기관 게이트웨이들이 함께 쓰는 공용 경계 키(`state/core/keys/boundary_shared_signing.json`, 키 ID `bnd-2026-12`)로 한다. 시각은 10초 단위로 내리고 유효기간은 120초로 모든 기관이 같다.
-- 반입 판정 4단계(D-SWP)는 처리 증거와 송신한 외부용 확인서·본문의 결속을 본다. core 는 송신 전에 봉인한 내부 확인서와 c_salt를 확인서 해시로 찾아 열고 커밋먼트를 대조한다. 누락·변조·열기 실패도 D-SWP다.
+- 반입 판정 4단계(D-SWP)는 처리 증거와 송신한 외부용 확인서·본문의 결속을 본다. 디렉터리 저장소에서는 송신 전에 봉인한 내부 확인서와 열기 재료를 다시 읽으며, 메모리 저장소에서는 복사본을 대조한다. 열기는 송신부터 반입까지 보관소의 훼손·누락을 확인한다. 노드 응답은 외부용 확인서 해시, 요청 결속, 응답 해시로 대조한다.
 
 현행 확인서(기관 키 서명·세션 연쇄, FR-CRT-09 의 O1 구성)를 노드에 보내려면 두 조건이 모두 필요하다. 하나는 서명된 실험 정책 `experiments.current_certificate`, 다른 하나는 `n2sf-experimenter` 역할이다. 그리고 경로 ③ 이어야 한다. 아니면 B-IDN 이다. 이렇게 보낸 요청은 판정 기록에 `experimental = true` 와 단계 메모로 남는다.
 
@@ -65,6 +65,26 @@ N2SF_STATE=state/egress N2SF_RELAY_URL=http://127.0.0.1:8082 N2SF_PATHMON_URL=ht
 
 저장소 3판은 판정 기록·내부 확인서·열기 재료를 AES-256-GCM으로 봉인한다. 기동 시 파일 종류마다 순번·사슬 해시·봉인한 마지막 위치를 검증한다. 판 1·2는 읽을 수 있고 다음 쓰기부터 사슬에 포함된다. 기본 경로는 `./secure/sealed_audit` 이다. 열쇠와 암호문에 모두 접근할 수 있는 호스트 사용자는 복호할 수 있다. 운영에서는 별도 보호를 적용한 호스트 볼륨을 `S_STORE`로 지정한다.
 
-관리자 조회는 control의 위임 주장(`x-n2sf-delegation`, CTL-DELEG-01 서명, 30초, 1회용)과 GET의 경로·쿼리를 확인한다. PC02 반입 차단은 core가 상태를 먼저 기록한 뒤 관제 이벤트를 보낸다. 상태 쓰기가 실패하면 실행 중인 core가 해당 목적지를 계속 차단한다.
+비정상 종료로 마지막 표식 뒤에 완전한 행 한 개가 남으면 순번, 직전 사슬 해시, AEAD를 모두 검증한 후 표식을 올리고 기동한다. 끊긴 끝줄에는 core를 중지하고 감사 폴더(숨김 표식 포함)를 백업한 뒤 다음 명령을 실행한다. 마지막 표식까지 온전할 때만 활성 파일의 끊긴 끝줄을 자른다. 중간 훼손·누락은 기동과 복구를 거부하므로 운영자는 검증된 백업을 확인한다.
+
+```sh
+python -m backend.gateway.core.repair_records ./secure/sealed_audit ./state/core/keys/store_key.json
+```
+
+core를 다시 켜고 `/healthz`의 `store.write_failed`를 확인한다. 일시적 쓰기 오류 뒤 다음 쓰기에서 사슬을 재확인하고 쓰기에 성공하면 이 값이 해제된다. 발급한 내부 확인서와 열기 재료는 송신 준비 전에 저장한다. 저장 완료 전에 실패한 판정은 `cert_hash`가 비어 있다.
+
+관리자 조회는 control의 위임 주장(`x-n2sf-delegation`, CTL-DELEG-01 서명, 30초, 1회용)과 GET의 경로·쿼리를 확인한다. PC02 반입 차단은 관제 전송 전에 공유 상태에 정지를 기록한다. 공유 파일 쓰기가 실패하면 core의 런타임 폴더에 미완료 정지를 남겨 재시작 뒤에도 해당 목적지를 차단한다. 상태 저장 실패가 표시되면 쓰기 경로를 복구하고 필요 시 control에서 수동 정지를 기록한 뒤 두 계정으로 재개를 승인한다. 정지 실패 뒤에 기록한 유효한 서명 재개를 읽으면 core의 미완료 표식이 해제된다.
+
+## 판정 지연 측정
+
+`python -m testkit.bench.latency --n 200`으로 8KB 이내 내용 판정과 외부용 확인서 반입 판정을 각각 200회 측정했다. 반입은 디렉터리 저장소에서 봉인 행을 다시 읽고, `--file-nonces`를 주면 배포와 같은 파일 nonce 장부를 사용한다. HTTP 왕복은 측정 범위 밖이다.
+
+| 환경 | 내용 판정 p95 (8KB, 기준 100ms) | 반입 판정 p95 (기준 30ms) |
+| --- | ---: | ---: |
+| Windows · 메모리 nonce 장부 | 52.55ms | 21.09ms |
+| Windows · 파일 nonce 장부 | 44.80ms | 45.84ms (초과) |
+| Docker Desktop Linux · 파일 nonce 장부 | 55.03ms | 10.52ms |
+
+확인서와 열기 재료의 송신 전 봉인 쓰기 p95는 같은 순서로 18.45ms, 27.37ms, 35.86ms였다. 이 시간은 반입 판정 시간과 별도로 측정했다.
 
 시험: `testkit/scenarios/test_gateway_core.py`, `test_manifest_scenarios.py`, `test_import_judge.py`, `test_ohttp.py`, `test_path_control.py`. 회귀: `bash scripts/suite.sh local`.

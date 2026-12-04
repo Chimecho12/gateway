@@ -94,6 +94,7 @@ class AutoAction:
     ts: float
     applied: bool
     result: str
+    applied_by: str | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in CLOSING_ACTIONS:
@@ -255,10 +256,10 @@ class RiskRuleEngine:
         self.hit_log: deque[dict] = deque(maxlen=500)
         self._pc01_groups: OrderedDict[str, tuple[float, dict]] = OrderedDict()  # actor_ref -> (창 시작, 경보)
 
-    def dest_status(self) -> dict[str, str]:
+    def dest_status(self, *, applied: dict[str, dict] | None = None) -> dict[str, str]:
         bundle = self.policy()
         entries = read_status(self.status_path) if self.status_path else []
-        return effective_status(bundle, entries, self.ring, self.mark)
+        return effective_status(bundle, entries, self.ring, self.mark, applied=applied)
 
     def _hit(self, rule_id: str, event: dict, code: str) -> dict:
         st = self.states[rule_id]
@@ -326,17 +327,24 @@ class RiskRuleEngine:
 
     def suspend(self, rule_id: str, dest_id: str | None, code: str, policy_version: str | None) -> AutoAction:
         applied, result = False, "목적지 없음"
+        applied_by = None
         if dest_id and self.status_path is not None:
             bundle = self.policy()
+            entries: dict[str, dict] = {}
             if policy_version != bundle.policy_version:
                 result = "다른 정책 판의 이벤트라 적용하지 않음"
-            elif self.dest_status().get(dest_id) == "suspended":
-                result = "이미 정지됨"
+            elif self.dest_status(applied=entries).get(dest_id) == "suspended":
+                if rule_id == "PC02" and entries.get(dest_id, {}).get("by") == "core:PC02":
+                    applied_by, result = "core", "core 가 정지 상태를 기록함"
+                else:
+                    result = "이미 정지됨"
             else:
                 append_status_locked(self.status_path, dest_id=dest_id, status="suspended", reason_code=code,
                                      actor=f"pathmon:{rule_id}", policy_version=bundle.policy_version, clock=self.clock)
                 applied, result = True, "정지 기록(core 는 다음 요청부터 B-APV)"
-        action = AutoAction(len(self.actions) + 1, rule_id, "suspend_destination", dest_id, code, policy_version, self.clock(), applied, result)
+                applied_by = "pathmon"
+        action = AutoAction(len(self.actions) + 1, rule_id, "suspend_destination", dest_id, code, policy_version,
+                            self.clock(), applied, result, applied_by)
         self.actions.append(action)
         return action
 

@@ -8,8 +8,9 @@
       "reason_code": "D-DRF",
       "policy_version": "p-2026-12-04-lab-1",
       "ts": 1796336593.9191754,
-      "applied": true,
-      "result": "정지 기록(core 는 다음 요청부터 B-APV)"
+      "applied": false,
+      "applied_by": "core",
+      "result": "core 가 정지 상태를 기록함"
     },
     {
       "action_id": 2,

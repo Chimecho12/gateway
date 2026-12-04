@@ -8,7 +8,7 @@ provision 은 관리 PC 한 곳에서 전체 상태를 만든다. 이 도구는 
   python -m lab.tools.vm_state table                                 VM 별 비밀 열쇠 표(Markdown)
 
 비밀 열쇠의 구성요소 배치는 provision.KEY_PLACEMENT 가 정본이다. 여기서는 구성요소 → VM 대응만 정한다.
-쓰기 폴더(policy_live, runtime, control_data, obs)는 빈 폴더로 만든다. 값은 출력하지 않는다(파일 이름만).
+정책 묶음·상태, runtime, control_data, obs 폴더를 준비한다. 값은 출력하지 않는다(파일 이름만).
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ COMPONENT_VM = {
 VMS = ("gw", "term", "relay", "node")
 # VM 별 빈 쓰기 폴더(컨테이너가 쓰는 곳)
 WRITABLE = {
-    "gw": ("policy_live", "control_data", "runtime/core", "runtime/egress", "runtime/pathmon", "runtime/node_int"),
+    "gw": ("policy_live", "policy_status", "control_data", "runtime/core", "runtime/egress", "runtime/pathmon", "runtime/node_int"),
     "term": (),
     "relay": ("obs",),
     "node": ("obs", "runtime/node"),
@@ -63,8 +63,12 @@ def split(master: Path, out: Path) -> None:
                 shutil.copytree(master / comp, root / comp)
         for rel in WRITABLE[vm]:
             (root / rel).mkdir(parents=True, exist_ok=True)
-        if vm == "gw" and (master / "policy_live" / "policy_status.json").is_file():
-            shutil.copy2(master / "policy_live" / "policy_status.json", root / "policy_live" / "policy_status.json")
+        if vm == "gw":
+            status = master / "policy_status" / "policy_status.json"
+            if not status.is_file():
+                status = master / "policy_live" / "policy_status.json"
+            if status.is_file():
+                shutil.copy2(status, root / "policy_status" / status.name)
     print(f"VM 별 상태를 나눴다: {', '.join(VMS)} (관리 PC 전용: admin, issuer)")
 
 

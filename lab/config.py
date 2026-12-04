@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from backend.common.policy_live import STATUS_FILE
+
 STATE_DIR = Path(os.environ.get("N2SF_STATE", "/state"))
 AUDIT_DIR = Path(os.environ.get("N2SF_AUDIT_DIR", "/data/audit"))
 CORE_URL = os.environ.get("N2SF_CORE_URL", "http://gateway_core:8080")
@@ -21,10 +23,10 @@ SELF_URL = os.environ.get("N2SF_SELF_URL", "http://127.0.0.1:8080")
 HTTP_TIMEOUT = float(os.environ.get("N2SF_HTTP_TIMEOUT", "20"))
 OBS_DIR = os.environ.get("N2SF_OBS_DIR", "")  # 시험 관측 기록(JSONL) 폴더. 비우면 메모리에만(FR-PTH-10, 실제 운영에서는 볼 수 없음)
 OBSERVER_ID = os.environ.get("N2SF_OBSERVER_ID", "")  # 관측자 이름(relay-lab-1, node-ext 등). 비우면 역할 이름
-# 운영 중 정책(서명된 실험 정책 판 policy_bundle.json, 정지·재개 상태 policy_status.json)을 두는 쓰기 가능 폴더.
-# 비우면 core 상태 폴더 policy/ 의 상태 파일만 쓴다. Docker 에서는 core·egress·pathmon·control 이 함께 붙이는 볼륨이다.
+# 서명된 묶음은 읽기 전용으로 붙이고, 공동으로 갱신하는 정지·재개 상태는 별도 폴더에 둔다.
 POLICY_LIVE_DIR = os.environ.get("N2SF_POLICY_LIVE_DIR", "")
-CORE_STATE = os.environ.get("N2SF_CORE_STATE", "")  # POLICY_LIVE_DIR 가 없을 때 pathmon·control 이 쓸 core 상태 폴더(policy/policy_status.json)
+POLICY_STATUS_DIR = os.environ.get("N2SF_POLICY_STATUS_DIR", "")
+CORE_STATE = os.environ.get("N2SF_CORE_STATE", "")
 CONTROL_DATA = os.environ.get("N2SF_CONTROL_DATA", "/data/control")  # control 승인 이력·시험 관측 보관 폴더
 # 재개 서명은 재개 전용 열쇠(control 상태 폴더 keys/resume_signing.json, POL-RESUME-01)로만 한다(R2-M4).
 # 정책 묶음 서명 열쇠(admin/keys/policy_signing.json)는 호스트 관리자 도구(lab.tools.policy)만 쓰고 어느 컨테이너에도 붙이지 않는다.
@@ -40,6 +42,8 @@ OIDC_AUDIENCE = os.environ.get("N2SF_OIDC_AUDIENCE", "")
 OIDC_JWKS_URL = os.environ.get("N2SF_OIDC_JWKS_URL", "")
 OIDC_ALGORITHMS = os.environ.get("N2SF_OIDC_ALGORITHMS", "")
 OIDC_ALLOWED_ROLES = os.environ.get("N2SF_OIDC_ALLOWED_ROLES", "")
+OIDC_AZP = os.environ.get("N2SF_OIDC_AZP", "n2sf-terminal")
+CONTROL_OIDC_AZP = os.environ.get("N2SF_CONTROL_OIDC_AZP", "n2sf-terminal")
 OIDC_JWKS_HTTP = os.environ.get("N2SF_OIDC_JWKS_HTTP", "0") == "1"  # 경계 내부 http JWKS 를 받을 때만 1(지문 고정 필수)
 OIDC_JWKS_PINS = os.environ.get("N2SF_OIDC_JWKS_PINS", "")  # RFC 7638 JWK 지문(쉼표 구분)
 # 단말 토큰(R2-H1). 단말은 발급자 열쇠를 갖지 않는다. 토큰은 단말 밖(호스트·관리 쪽, lab.tools.token)에서 발급해
@@ -50,6 +54,19 @@ TOKEN_FILE = os.environ.get("N2SF_TOKEN_FILE", "")  # {역할: 토큰} JSON 파�
 # 재전송 장부(텔레메트리 서명, 반입·노드 nonce, core→egress 봉투, control 위임)를 두는 쓰기 폴더(R2-L1).
 # 비우면 재시작 울타리: 기동 전에 발급·전송한 값은 받지 않는다.
 RUNTIME_DIR = os.environ.get("N2SF_RUNTIME_DIR", "")
+
+
+def policy_status_path(fallback_state: Path | None) -> Path | None:
+    if POLICY_STATUS_DIR:
+        path = Path(POLICY_STATUS_DIR) / STATUS_FILE
+        if POLICY_LIVE_DIR:
+            legacy = Path(POLICY_LIVE_DIR) / STATUS_FILE
+            if legacy != path and legacy.exists():
+                raise ValueError("종전 정책 묶음 폴더의 상태 파일을 정지 상태 폴더로 옮겨야 한다")
+        return path
+    if POLICY_LIVE_DIR:
+        return Path(POLICY_LIVE_DIR) / STATUS_FILE
+    return fallback_state / "policy" / STATUS_FILE if fallback_state is not None else None
 
 EXT_MODEL, INT_MODEL = "ext-ai", "int-ai"
 EXT_DEST, INT_DEST = "ext-ai", "int-ai"

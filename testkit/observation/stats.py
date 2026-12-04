@@ -1,4 +1,4 @@
-"""Wilson 점수 구간과 고정 판정(FR-TST-05). 측정 전에 정한 규칙만 쓴다(criteria.py)."""
+"""Wilson 점수 구간과 관측 판정(FR-TST-05). 2판 기준은 1판의 경로 ③ 미충족 결과를 본 뒤 바뀌었다."""
 from __future__ import annotations
 
 import math

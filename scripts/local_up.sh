@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Docker 없이 한 컴퓨터에서 여덟 서비스를 바로 띄운다(기능 확인용, 영역 격리는 없음).
 #   8080 core, 8081 egress, 8082 relay, 8083 node, 8084 node_int, 8085 dlp, 8086 pathmon, 8087 control
-# core·egress 는 텔레메트리를 pathmon 으로 보낸다. 운영 중 정책(실험 정책 판, 정지·재개 상태)은 state/policy_live,
+# core·egress 는 텔레메트리를 pathmon 으로 보낸다. 실험 정책 판은 state/policy_live, 정지·재개는 state/policy_status,
 # relay·node 의 시험 관측 기록은 .run/obs, control 의 승인 이력·시험 관측 보관은 .run/control 에 둔다.
 # 재전송 장부(텔레메트리 서명·반입·노드·봉투·위임 nonce, R2-L1)는 서비스마다 .run/runtime/<이름> 에 둔다.
 # 단말 토큰은 이 스크립트가 만들지 않는다. 시나리오 스크립트가 호스트에서 발급해 실행 때만 넘긴다(scripts/tokens.sh).
@@ -14,11 +14,12 @@ PY="${PYTHON:-python3}"
 mkdir -p "$RUN/audit" "$RUN/obs" "$RUN/control" "$ROOT/state"
 # 이전 판 상태 폴더(저장소 열쇠 없음)면 다시 만든다
 [ -f "$ROOT/state/core/keys/store_key.json" ] || "$PY" -m lab.tools.provision --out "$ROOT/state"
-mkdir -p "$ROOT/state/policy_live"
+mkdir -p "$ROOT/state/policy_live" "$ROOT/state/policy_status"
 export N2SF_CORE_URL=http://127.0.0.1:8080 N2SF_EGRESS_URL=http://127.0.0.1:8081 N2SF_RELAY_URL=http://127.0.0.1:8082
 export N2SF_NODE_URL=http://127.0.0.1:8083 N2SF_INTERNAL_NODE_URL=http://127.0.0.1:8084 N2SF_DLP_URL=http://127.0.0.1:8085
 export N2SF_AUDIT_DIR="$RUN/audit" N2SF_PATHMON_URL="${N2SF_PATHMON_URL:-http://127.0.0.1:8086}"
-export N2SF_POLICY_LIVE_DIR="$ROOT/state/policy_live" N2SF_OBS_DIR="$RUN/obs" N2SF_CONTROL_DATA="$RUN/control"
+export N2SF_POLICY_LIVE_DIR="$ROOT/state/policy_live" N2SF_POLICY_STATUS_DIR="$ROOT/state/policy_status" \
+  N2SF_OBS_DIR="$RUN/obs" N2SF_CONTROL_DATA="$RUN/control"
 start() { # 이름 상태폴더 앱 포트 [역할]
   mkdir -p "$RUN/runtime/$1"
   N2SF_STATE="$ROOT/state/$2" N2SF_NODE_ROLE="${5:-ext}" N2SF_RUNTIME_DIR="$RUN/runtime/$1" nohup "$PY" -m uvicorn "$3" --host 127.0.0.1 --port "$4" --log-level warning >"$RUN/$1.log" 2>&1 &

@@ -47,7 +47,7 @@ class OidcConfig:
     role_claim: str = "realm_access.roles"
     jwks_pins: tuple[str, ...] = ()
     jwks_allow_http: bool = False
-    authorized_party: str = "n2sf-terminal"
+    authorized_parties: tuple[str, ...] = ("n2sf-terminal",)
 
 
 class AuthError(Exception):
@@ -171,7 +171,7 @@ class TokenVerifier:
             raise
         except (jwt.PyJWTError, ValueError, TypeError, KeyError) as exc:
             raise AuthError("invalid") from exc
-        if claims.get("typ") != "Bearer" or claims.get("azp") != self.config.authorized_party:
+        if claims.get("typ") != "Bearer" or claims.get("azp") not in self.config.authorized_parties:
             raise AuthError("invalid")
         roles = self._roles(claims)
         allowed_roles = self.config.allowed_roles if required_roles is None else required_roles

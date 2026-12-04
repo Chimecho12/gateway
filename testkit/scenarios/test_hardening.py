@@ -25,9 +25,11 @@ import importlib
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -407,6 +409,80 @@ def test_ht05d_truncated_or_tampered_line_refuses(tmp_path):
         VerdictStore(tmp_path, key)
 
 
+def test_ht05f_interrupted_checkpoint_recovers_and_write_latch_clears(tmp_path, monkeypatch):
+    from backend.gateway.core import records
+
+    w, outs, _ = _world_with_records(tmp_path / "src")
+    directory = tmp_path / "interrupted"
+    key = StoreKey.generate()
+    store = VerdictStore(directory, key, rotate_bytes=1)
+    real_write = records.atomic_write
+
+    def interrupted(path, data, **kwargs):
+        if json.loads(data)["seq"] == 2:
+            raise OSError("checkpoint unavailable")
+        real_write(path, data, **kwargs)
+
+    store.append(outs[0].record)
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "atomic_write", interrupted)
+        with pytest.raises(OSError):
+            store.append(outs[1].record)
+    path = directory / "audit.jsonl"
+    data = path.read_bytes()
+    assert store.stats()["write_failed"]
+    snapshot = tmp_path / "snapshot"
+    shutil.copytree(directory, snapshot)
+    restarted = VerdictStore(snapshot, key, rotate_bytes=1)
+    assert (snapshot / path.name).read_bytes() == data
+    assert restarted.query() == [outs[1].record, outs[0].record]
+    store.append(outs[2].record)
+    assert not store.stats()["write_failed"]
+    assert store.query() == [o.record for o in reversed(outs)]
+    assert VerdictStore(directory, key).query() == store.query()
+
+
+def test_ht05g_offline_repair_cuts_only_incomplete_active_tail(tmp_path):
+    w, _, _ = _world_with_records(tmp_path / "store")
+    directory = tmp_path / "store"
+    key_file = tmp_path / "key.json"
+    key_file.write_text(json.dumps(w.store._key.to_record()), encoding="utf-8")
+    audit = directory / "audit.jsonl"
+    original = audit.read_bytes()
+    checkpoint = directory / ".audit.jsonl.head"
+    marker = checkpoint.read_bytes()
+    command = [sys.executable, "-m", "backend.gateway.core.repair_records", str(directory), str(key_file)]
+    suffix = b'{"store_version":"3",'
+    audit.write_bytes(original + suffix)
+    with pytest.raises(SealedError):
+        VerdictStore(directory, w.store._key)
+    certs = directory / "certificates.jsonl"
+    saved = certs.read_bytes()
+    certs.write_bytes(b"".join(saved.splitlines(keepends=True)[1:]))
+    assert subprocess.run(command, capture_output=True).returncode == 1
+    assert audit.read_bytes() == original + suffix
+    certs.write_bytes(saved)
+    assert subprocess.run(command, capture_output=True).returncode == 0
+    assert audit.read_bytes() == original and checkpoint.read_bytes() == marker
+    assert VerdictStore(directory, w.store._key).query() == w.store.query()
+    audit.write_bytes(original.rstrip(b"\n"))
+    assert subprocess.run(command, capture_output=True).returncode == 1
+
+
+def test_ht05h_refuses_more_than_one_unmarked_row(tmp_path):
+    w, outs, _ = _world_with_records(tmp_path / "src")
+    directory = tmp_path / "store"
+    store = VerdictStore(directory, w.store._key)
+    store.append(outs[0].record)
+    path = directory / ".audit.jsonl.head"
+    old_marker = path.read_bytes()
+    for out in outs[1:]:
+        store.append(out.record)
+    path.write_bytes(old_marker)
+    with pytest.raises(SealedError):
+        VerdictStore(directory, w.store._key)
+
+
 @pytest.mark.parametrize("order", [(0, 2), (1, 0, 2), (0, 1), ()])
 def test_ht05e_detects_removed_or_reordered_rows(tmp_path, order):
     w, _, _ = _world_with_records(tmp_path)
@@ -693,6 +769,82 @@ def test_ht10c_core_suspends_before_telemetry_even_if_pathmon_is_down(tmp_path, 
     assert send(w, _client(w), RuntimeSender(w), "sess-ht10-0003").codes == ["B-APV"]
     restarted = build_world(status_path=status)
     assert send(restarted, _client(restarted), RuntimeSender(restarted), "sess-ht10-0004").codes == ["B-APV"]
+
+
+def test_ht10d_failed_pc02_persists_until_new_signed_resume(tmp_path, monkeypatch):
+    from backend.gateway.core import policy_store
+    from lab.services import core_app
+
+    status = tmp_path / "policy_status.json"
+    w = build_world(status_path=status)
+    version = w.policy.current().policy_version
+
+    def resume(key):
+        return append_status_locked(status, dest_id="ext-ai", status="active", reason_code="APPROVED",
+                                    actor="control:test", policy_version=version, signer=key)
+
+    resume(w.resume_key)
+    thread_ids = []
+
+    def fail_write(*args, **kwargs):
+        thread_ids.append(threading.get_ident())
+        raise OSError("shared status unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(policy_store, "append_status_locked", fail_write)
+        out = send(w, _client(w), RuntimeSender(w, "model_swap"), "sess-ht10-0005")
+    assert out.codes == ["D-DRF"]
+    assert thread_ids and thread_ids[0] != threading.get_ident()
+    mark = w.policy._failure_path
+    assert mark.is_file()
+    ring = KeyRing([w.resume_key.verify_key()])
+    restarted = policy_store.PolicyStore(w.policy._bundle, ring, status)
+    assert w.policy.current().status_of("ext-ai") == restarted.current().status_of("ext-ai") == "suspended"
+    monkeypatch.setattr(core_app, "runtime", SimpleNamespace(policy=restarted, registry=w.registry,
+                        telemetry=w.pipeline.core.telemetry, store=w.store, pipeline=w.pipeline.core))
+    assert TestClient(core_app.app).get("/healthz").json()["pc02"] == {"pending": 1}
+    resume(w.policy_key)
+    assert restarted.current().status_of("ext-ai") == "suspended"
+    resume(w.resume_key)
+    assert w.policy.current().status_of("ext-ai") == restarted.current().status_of("ext-ai") == "active"
+    assert TestClient(core_app.app).get("/healthz").json()["pc02"] == {"pending": 0}
+
+
+def test_ht10e_record_has_certificate_after_projection_failure(tmp_path, monkeypatch):
+    from backend.common.canonical import hash_obj
+
+    w = build_world(audit_dir=tmp_path)
+
+    def fail_projection(*args, **kwargs):
+        raise ValueError("projection failed")
+
+    async def unexpected_send(*args):
+        pytest.fail("failed projection must not be sent")
+
+    monkeypatch.setattr(w.pipeline.core.issuer, "node_certificate", fail_projection)
+    out = send(w, _client(w), unexpected_send, "sess-ht10-0006")
+    assert out.codes == ["B-ERR"]
+    assert out.record["cert_hash"] == hash_obj(w.store.rows("certificates.jsonl")[0])
+
+    monkeypatch.setattr(w.store, "store_certificate", fail_projection)
+    out = send(w, _client(w), unexpected_send, "sess-ht10-0007")
+    assert out.codes == ["B-ERR"] and out.record["cert_hash"] is None
+
+
+def test_ht10f_restarted_core_blocks_if_observed_status_file_is_missing(tmp_path):
+    from backend.common.policy import StatusMark
+    from backend.gateway.core.policy_store import PolicyStore
+
+    w = build_world()
+    bundle = w.policy.current()
+    ring = KeyRing([w.resume_key.verify_key()])
+    status, marker = tmp_path / "status.json", tmp_path / "mark.json"
+    first = PolicyStore(bundle, ring, status, mark=StatusMark(marker))
+    first.suspend_on_import("ext-ai", "D-DRF")
+    assert marker.is_file() and first.current().status_of("ext-ai") == "suspended"
+    status.unlink()
+    restarted = PolicyStore(bundle, ring, status, mark=StatusMark(marker))
+    assert restarted.current().status_of("ext-ai") == "suspended"
 
 
 # HT11 세션 하한 --------------------------------------------------------------------

@@ -202,6 +202,21 @@ def test_pm02_pc01_b_pth_event_records_rule_hit_with_policy_version(mon_world):
     assert mon.rules.actions[-1].kind == "block" and mon.rules.hit_log[-1]["request_ref"] == "a" * 64
 
 
+def test_pc02_actions_api_attributes_existing_suspension_to_core(mon_world, monkeypatch):
+    from lab.services import pathmon_app
+
+    w, mon, _ = mon_world
+    version = w.policy.current().policy_version
+    w.policy.suspend_on_import("ext-ai", "D-DRF")
+    assert mon.ingest(_event(policy_version=version))
+    monkeypatch.setattr(pathmon_app, "_parts", {"mon": mon})
+    response = TestClient(pathmon_app.app).get("/v1/actions")
+    action, = response.json()["auto_actions"]
+    assert action["rule_id"] == "PC02" and action["applied"] is False
+    assert action["applied_by"] == "core" and "core" in action["result"]
+    assert len(read_status(mon.rules.status_path)) == 1
+
+
 def test_pm03_auto_actions_only_close_and_proposals_only_open():
     with pytest.raises(ValueError):
         AutoAction(1, "PC02", "resume_destination", "ext-ai", "D-DRF", None, 0.0, True, "")

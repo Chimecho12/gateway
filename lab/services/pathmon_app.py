@@ -36,7 +36,7 @@ from fastapi.responses import JSONResponse
 from backend.common import http as safe_http
 from backend.common.canonical import sha256_hex
 from backend.common.policy import load_bundle
-from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher, floor_path, status_mark
+from backend.common.policy_live import BUNDLE_FILE, BundleWatcher, floor_path, status_mark
 from backend.common.service import make_app
 from backend.common.telemetry import SENT_AT_HEADER, SIGNATURE_HEADER, SOURCE_HEADER, EventAuthenticator
 from backend.common.webui import StaticUI
@@ -62,7 +62,7 @@ def monitor() -> Pathmon:
         bundle = load_bundle(read_json(config.STATE_DIR / "policy" / "policy_bundle.json"), ring)
         live = Path(config.POLICY_LIVE_DIR) if config.POLICY_LIVE_DIR else None
         watch = BundleWatcher(live / BUNDLE_FILE if live else None, ring, bundle, floor_path(config.RUNTIME_DIR))
-        status_path = (live / STATUS_FILE) if live else (Path(config.CORE_STATE) / "policy" / STATUS_FILE if config.CORE_STATE else None)
+        status_path = config.policy_status_path(Path(config.CORE_STATE) if config.CORE_STATE else None)
         kc = read_json(config.STATE_DIR / "ohttp_key_config.json")
         key = {"key_id": kc.get("key_id", config.OHTTP_KEY_ID), "key_config_sha256": sha256_hex(base64.b64decode(kc["key_config"]))}
         _parts["mon"] = Pathmon(watch.current, load_resume_ring(config.STATE_DIR), status_path, key, mark=status_mark(config.RUNTIME_DIR))
@@ -146,23 +146,30 @@ async def alerts(limit: int = 100):
 SOURCES = {"core": "CORE_URL", "egress": "EGRESS_URL"}
 
 
-async def _emitter_stats(base: str) -> dict | None:
+async def _emitter_stats(base: str, *, core: bool = False) -> dict | None:
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
             r = await safe_http.arequest(client, "GET", f"{base.rstrip('/')}/healthz", max_bytes=64 * 1024)
-        tel = r.json().get("telemetry") if r.status_code == 200 else None
-    except safe_http.ERRORS:
+        health = r.json() if r.status_code == 200 else {}
+        tel = health.get("telemetry")
+    except (*safe_http.ERRORS, AttributeError):
         return None
     if not isinstance(tel, dict):
         return None
     keep = ("url_set", "queued", "dropped", "dropped_by_reason", "urgent_sent", "invalid")
-    return {k: tel.get(k) for k in keep}
+    stats = {k: tel.get(k) for k in keep}
+    pc02 = health.get("pc02") if core else None
+    if isinstance(pc02, dict):
+        pending = pc02.get("pending")
+        if type(pending) is int:
+            stats["pc02_pending"] = pending
+    return stats
 
 
 @app.get("/v1/delivery")
 async def delivery():
     """텔레메트리 전달 상태(R2-M2). 관제는 판정 경로가 아니므로 버림은 여기서 보이고, 정지 이벤트는 바로 보낸다."""
-    emitters = {source: await _emitter_stats(getattr(config, attr)) for source, attr in SOURCES.items()}
+    emitters = {source: await _emitter_stats(getattr(config, attr), core=source == "core") for source, attr in SOURCES.items()}
     return {"emitters": emitters, "receiver": event_authenticator(config.STATE_DIR).stats(), "collector": monitor().stats()}
 
 

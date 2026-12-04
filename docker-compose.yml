@@ -11,7 +11,7 @@
 # Docker 의 internal 망은 포트를 공개하지 못하고, Docker Desktop 에서는 브리지 마스커레이드를 꺼도 밖으로 나가는 연결이
 # 막히지 않음을 실측했다. 그래서 control 은 internal 망(zone_b, mgmt)에만 두고, 바깥에 닿는 쪽에는 열쇠·상태가 없는
 # 중계(lab.tools.tcp_gate)만 둔다. 실제 gw VM 에서는 control 이 host-only 관리망 주소에 직접 붙는다(deploy/vm/gw).
-# 운영 중 정책(실험 정책 판·정지/재개 상태)은 ./state/policy_live 를 core·egress(읽기), pathmon·control(쓰기)이 함께 붙인다.
+# 서명된 정책 묶음은 policy_live 에서 읽는다. core·pathmon·control 은 policy_status 에 정지·재개 상태를 쓴다.
 # 정책 묶음 서명 열쇠(./state/admin)는 어느 컨테이너에도 붙이지 않는다. 묶음은 호스트 관리자 도구(lab.tools.policy)로만
 # 서명하고, control 은 재개 전용 열쇠(state/control/keys/resume_signing.json)만 갖는다(R2-M4).
 # relay·node 의 시험 관측 기록은 ./state/obs 에 남고, 호스트 수집기가 읽어 control 로 올린다(실제 운영에서는 볼 수 없음).
@@ -66,11 +66,14 @@ services:
       N2SF_DLP_URL: "http://dlp:8085"
       N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-http://pathmon:8086}"
       N2SF_POLICY_LIVE_DIR: /policy
+      N2SF_POLICY_STATUS_DIR: /data/policy-status
       N2SF_OIDC_ALLOWED_ROLES: "${N2SF_OIDC_ALLOWED_ROLES:-}"
+      N2SF_OIDC_AZP: "${N2SF_OIDC_AZP:-n2sf-terminal}"
       N2SF_RUNTIME_DIR: /data/runtime
     volumes:
       - "${N2SF_STATE_ROOT:-./state}/core:/state:ro"
-      - "${N2SF_STATE_ROOT:-./state}/policy_live:/policy"  # PC02 정지를 core 가 직접 기록한다. 서명된 재개만 유효하다.
+      - "${N2SF_STATE_ROOT:-./state}/policy_live:/policy:ro"
+      - "${N2SF_STATE_ROOT:-./state}/policy_status:/data/policy-status"
       - "${S_STORE:-./secure/sealed_audit}:/data/audit"
       - "${N2SF_STATE_ROOT:-./state}/runtime/core:/data/runtime"
     healthcheck: {<<: *health, test: ["CMD", "python", "-m", "lab.tools.healthcheck", "8080"]}
@@ -88,8 +91,8 @@ services:
   pathmon:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.pathmon_app:app", "--host", "0.0.0.0", "--port", "8086", "--log-level", "warning"]
-    environment: {N2SF_POLICY_LIVE_DIR: /policy, N2SF_RUNTIME_DIR: /data/runtime, N2SF_CORE_URL: "http://gateway_core:8080", N2SF_EGRESS_URL: "http://gateway_egress:8081", N2SF_UI_DIR: /ui}
-    volumes: ["${N2SF_STATE_ROOT:-./state}/pathmon:/state:ro", "${N2SF_STATE_ROOT:-./state}/policy_live:/policy", "${N2SF_STATE_ROOT:-./state}/runtime/pathmon:/data/runtime", "./frontend/dist:/ui:ro"]
+    environment: {N2SF_POLICY_LIVE_DIR: /policy, N2SF_POLICY_STATUS_DIR: /data/policy-status, N2SF_RUNTIME_DIR: /data/runtime, N2SF_CORE_URL: "http://gateway_core:8080", N2SF_EGRESS_URL: "http://gateway_egress:8081", N2SF_UI_DIR: /ui}
+    volumes: ["${N2SF_STATE_ROOT:-./state}/pathmon:/state:ro", "${N2SF_STATE_ROOT:-./state}/policy_live:/policy:ro", "${N2SF_STATE_ROOT:-./state}/policy_status:/data/policy-status", "${N2SF_STATE_ROOT:-./state}/runtime/pathmon:/data/runtime", "./frontend/dist:/ui:ro"]
     healthcheck: {<<: *health, test: ["CMD", "python", "-m", "lab.tools.healthcheck", "8086"]}
     networks: [zone_b]  # 경계 VM 내부망 전용. 읽기 API 는 control 이 관리망으로 중계한다
 
@@ -99,12 +102,14 @@ services:
     environment:
       <<: *oidc
       N2SF_POLICY_LIVE_DIR: /policy
+      N2SF_POLICY_STATUS_DIR: /data/policy-status
+      N2SF_CONTROL_OIDC_AZP: "${N2SF_CONTROL_OIDC_AZP:-n2sf-terminal}"
       N2SF_CORE_URL: "http://gateway_core:8080"
       N2SF_PATHMON_URL: "http://pathmon:8086"
       N2SF_CONTROL_DATA: /data/control
       N2SF_UI_DIR: /ui
     # 정책 묶음 서명 열쇠(state/admin)는 붙이지 않는다. 재개 서명은 state/control 의 재개 전용 열쇠로만(R2-M4)
-    volumes: ["${N2SF_STATE_ROOT:-./state}/control:/state:ro", "${N2SF_STATE_ROOT:-./state}/policy_live:/policy", "${N2SF_STATE_ROOT:-./state}/control_data:/data/control", "./frontend/dist:/ui:ro"]
+    volumes: ["${N2SF_STATE_ROOT:-./state}/control:/state:ro", "${N2SF_STATE_ROOT:-./state}/policy_live:/policy:ro", "${N2SF_STATE_ROOT:-./state}/policy_status:/data/policy-status", "${N2SF_STATE_ROOT:-./state}/control_data:/data/control", "./frontend/dist:/ui:ro"]
     healthcheck: {<<: *health, test: ["CMD", "python", "-m", "lab.tools.healthcheck", "8087"]}
     networks: [zone_b, mgmt]  # 둘 다 internal. 포트를 공개하지 않는다
 

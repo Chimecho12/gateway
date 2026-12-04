@@ -1,7 +1,7 @@
 # 공통 서비스 이미지와 단말·릴레이 실습용 빌드 목표.
 # 기반 이미지는 다이제스트로 고정한다(NFR-MAI-07, R2-M7). 바꿀 때는 Dockerfile.node 의 BASE, deploy/vm/sim/Dockerfile.nettools,
 # docs/versions.md 를 함께 바꾼다. 상태·비밀·가상환경·node_modules·내려받은 가중치는 .dockerignore 로 빌드 문맥에서 뺀다.
-# 비root(uid 10001)로 실행한다. compose 가 쓰기 폴더(/data/*, /policy, /obs)만 바인드로 붙이고 나머지는 read_only 다.
+# 비root(uid 10001)로 실행한다. compose 가 /data/* 와 /obs 아래 필요한 쓰기 폴더를 붙인다. /policy 와 루트는 읽기 전용이다.
 FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS services
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app

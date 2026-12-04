@@ -47,12 +47,20 @@ r2-dev-a·b·c 에서 열쇠 파일(기관 공용 경계 키, 저장소 봉인 �
 
 1. 모든 VM 에서 서비스를 내린다(`docker compose down`). gw 는 서비스 → 저장소 닫기 순서.
 2. 관리 PC 에서 새 폴더로 provision 하고 VM 별로 나눈다: `python -m lab.tools.provision --out state_new` → `python -m lab.tools.vm_state split --master state_new --out dist_state` → `python -m lab.tools.vm_state check --root dist_state`.
-3. 각 VM 의 옛 `state/` 를 통째로 옮겨 두고(`mv state state_old`), `dist_state/<vm>/` 을 `state/` 로 복사한다. gw에서 `sudo mkdir -p secure/sealed_audit`를 실행한다. Linux VM 에서는 컨테이너가 uid 10001 로 돌므로 쓰기 폴더의 소유자를 맞춘다. gw `sudo chown -R 10001:10001 state/policy_live state/control_data state/runtime secure/sealed_audit`, relay·node `sudo chown -R 10001:10001 state/obs state/runtime`.
+3. 각 VM 의 옛 `state/` 를 통째로 옮겨 두고(`mv state state_old`), `dist_state/<vm>/` 을 `state/` 로 복사한다. gw에서 `sudo mkdir -p secure/sealed_audit`를 실행한다. Linux VM 에서는 컨테이너가 uid 10001 로 돌므로 쓰기 폴더의 소유자를 맞춘다. gw `sudo chown -R 10001:10001 state/policy_status state/control_data state/runtime secure/sealed_audit`, relay·node `sudo chown -R 10001:10001 state/obs state/runtime`.
 4. 이미지를 다시 만들고(`docker compose build`) 모든 VM 을 같은 판으로 함께 올린다. 한 VM 만 새 판이면 서명·형식이 맞지 않아 닫힌다(실패는 외부로 보내지 않는다).
 
 서비스 이미지의 기본 목표는 `runtime`이다. 단말 실습은 `terminal`, C08 실습은 릴레이의 `relay-test`에서만 실행한다. 실습을 마친 릴레이에는 `N2SF_RELAY_TARGET=runtime`, `N2SF_RELAY_IMAGE=n2sf-relay:local`로 서비스 이미지를 지정한다. 시험 발급·프로비저닝은 관리 호스트에서 실행한다.
 
 기존 감사 폴더의 행을 계속 읽으려면 기존 봉인 열쇠와 함께 `S_STORE`로 기존 경로를 지정한다. 3판 사슬과 마지막 표식은 함께 보관한다. 새 열쇠를 발급한 환경에서는 새 감사 폴더를 사용한다. core·pathmon·control은 정지·재개 파일을 함께 쓰며, 묶음 및 재개 서명은 각 공개키로 검증한다.
+
+기존 정책 상태를 이어 쓰는 배포에서는 서비스가 중지된 동안 `state/policy_live/policy_status.json`을 `state/policy_status/policy_status.json`으로 옮기고 재개 검증 키와 서비스 런타임 표식을 함께 보존한다. 컨테이너의 `/policy`는 읽기 전용이고 `/data/policy-status`는 정지·재개 기록용이다. 호스트에서 직접 띄울 때도 `N2SF_POLICY_LIVE_DIR`과 `N2SF_POLICY_STATUS_DIR`을 따로 지정한다.
+
+봉인 저장소의 마지막 표식 뒤 완전한 행 한 개는 기동 시 순번·직전 해시·AEAD 검증을 통과하면 자동으로 반영된다. 쓰다 끊긴 끝줄이 있으면 core를 정지하고 저장소 전체를 백업한 뒤 호스트에서 다음 명령을 실행한다. `S_STORE`를 바꾸었다면 첫 경로를 해당 폴더로 지정한다. 명령이 성공한 뒤 core를 시작해 `/healthz`의 `store.write_failed`를 확인한다. 사슬 중간이 변조되었거나 행이 누락되면 검증된 백업을 확인한다.
+
+```sh
+python -m backend.gateway.core.repair_records ./secure/sealed_audit ./state/core/keys/store_key.json
+```
 
 Keycloak의 개발 모드, 내장 DB, 공개 클라이언트의 직접 비밀번호 발급은 `iam` 실습 설정이다. 운영 발급자의 서명 키 지문은 독립 경로로 받아 고정한다. 검증 스크립트는 지정된 지문을 대조하고 다른 지문을 주면 같은 서명 토큰이 거부되는지 확인한다.
 5. 전환을 확인하고 조직의 보존 절차에 따라 `state_old/`와 이전 감사 저장소를 보관한다. 예전 감사 파일을 읽는 동안에는 이전 봉인 열쇠가 필요하다.

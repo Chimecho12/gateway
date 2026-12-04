@@ -158,6 +158,7 @@ export interface ActionsView {
     policy_version: string | null;
     ts: number;
     applied: boolean;
+    applied_by?: "core" | "pathmon" | null;
     result: string;
   }[];
   proposals: {
@@ -182,6 +183,7 @@ export interface EmitterStats {
   dropped_by_reason: Record<DropReason, number>;
   urgent_sent: number;
   invalid: number;
+  pc02_pending?: number;
 }
 
 /** GET /v1/pathmon/delivery: 텔레메트리 전달 상태(R2-M2). 발행기의 사유별 버림, 바로 보낸 정지 이벤트, 수신 거부 사유 */

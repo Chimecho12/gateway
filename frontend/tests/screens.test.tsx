@@ -53,6 +53,8 @@ describe("OHTTP 상태", () => {
     expect((await screen.findByTestId("dropped-core")).textContent).toBe(String(FIXTURES.delivery.emitters.core.dropped));
     expect(screen.getAllByText(/큐 가득 참 2/).length).toBeGreaterThan(0);
     expect((await screen.findByTestId("receiver-rejected")).textContent).toMatch(/재전송 1/);
+    const coreRow = screen.getByText("core", { exact: true }).closest("tr")!;
+    expect(within(coreRow).getAllByRole("cell").at(-1)?.textContent).toBe("1");
   });
 });
 
@@ -64,6 +66,7 @@ describe("위험·통제", () => {
     );
     window.location.hash = "#/risk";
     render(<App />);
+    expect(await screen.findByText(/적용 주체 core/)).toBeTruthy();
     const approve = await screen.findByRole("button", { name: "승인" });
     fireEvent.click(approve);
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/v1/approvals/99/approve")).toBe(true));
@@ -74,6 +77,7 @@ describe("위험·통제", () => {
     const rows = mergeHistory(FIXTURES.actions as unknown as ActionsView, FIXTURES.approvals as unknown as ApprovalsView);
     expect(rows.length).toBeGreaterThan(5);
     expect(rows.every((r, i) => i === 0 || (rows[i - 1]?.ts ?? 0) >= r.ts)).toBe(true);
+    expect(rows.find((r) => r.key === "a1")?.detail).toContain("적용 주체 core");
   });
 });
 

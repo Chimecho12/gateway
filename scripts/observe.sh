@@ -4,7 +4,7 @@
 #   2) O01·O01+: 로컬 스택이 떠 있어야 한다(bash scripts/local_up.sh). 경로 ②는 도는 동안만 실험 정책을 켠다.
 #   3) 경로 비교 JSON: scripts/path_table.sh 결과(.run/attacks/results.jsonl)가 있으면 변환
 #   4) 시험 관측 기록을 control 에 올린다(시험 관측 탭의 '릴레이·노드가 본 것')
-# 판정 기준은 docs/observation/criteria.md 에 측정 전에 고정했다.
+# 2판은 1판의 경로 ③ 미충족 결과를 본 뒤 정의를 바꿨다(docs/observation/criteria.md).
 # 사용: bash scripts/observe.sh local [--offline]
 set -uo pipefail
 cd "$(dirname "$0")/.."

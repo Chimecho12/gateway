@@ -46,6 +46,7 @@ export function DeliveryCard() {
                     e ? (Object.entries(e.dropped_by_reason) as [DropReason, number][]).map(([r, n]) => `${DROP[r] ?? r} ${n}`).join(" · ") : "-",
                 },
                 { key: "u", header: "바로 보낸 정지 이벤트", render: ([, e]) => (e ? e.urgent_sent : "-") },
+                { key: "p", header: "PC02 저장 확인 필요", render: ([, e]) => e?.pc02_pending ?? "-" },
               ]}
             />
             <p className="small muted" data-testid="receiver-rejected">

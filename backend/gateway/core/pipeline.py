@@ -218,13 +218,14 @@ class GatewayPipeline:
             principal = self.verifier.verify_terminal(meta.authorization, meta.terminal_id)
         except AuthError as exc:
             return self._stop(run, ctx, "block", ["B-AUT"], exc.reason)
+        if not principal.terminal:
+            return self._stop(run, ctx, "block", ["B-AUT"], "terminal")
         ctx.user_ref, ctx.role = self.refs.user_ref(principal.sub), principal.role
         ctx.actor_ref = self.refs.actor_ref(principal.sub)
         run.done("pass")
 
         # 2 단말 상태(미확인 기록)
         run.start("posture")
-        assert principal.terminal is not None
         ctx.terminal_ref = self.refs.terminal_ref(principal.terminal)
         device_posture_hash = posture_hash(self.posture.state(ctx.terminal_ref))
         run.done("unknown", note="미확인(FR-ICN-01 은 12/7 뒤), 단말 ID 토큰 결속")
@@ -364,7 +365,6 @@ class GatewayPipeline:
                 catalog_hash=self.catalog.catalog_hash,
             )
         )
-        audit["cert_hash"] = issued.cert_hash
         # 평문 경로(transport.mode = plain_allowed)와 현행 확인서(current_certificate)는 실험 정책으로만 열리며,
         # 그 사실을 판정 기록 단계 메모와 experimental 에 남긴다(FR-ENC-10, FR-CRT-09). 화면은 experimental 로 실험 정책 배너를 띄운다.
         profile = cert_profile if dest.via_ohttp else DEFAULT_CERT_PROFILE
@@ -435,17 +435,21 @@ class GatewayPipeline:
                 sent_cert = None
                 salt = None
                 if issued is not None:
+                    external = dest.via_ohttp and decision.cert_profile == DEFAULT_CERT_PROFILE
+                    await asyncio.to_thread(self.store.store_certificate, issued.cert, issued.c_salt_hex, pending=external)
+                    decision.audit["cert_hash"] = issued.cert_hash
                     sent_cert = self.issuer.node_certificate(issued, decision.cert_profile) if dest.via_ohttp else issued.cert
                     # 외부용 확인서는 salt 를 안에 담는다(FR-CRT-08). 따로 넘기는 salt 는 내부 확인서·현행 확인서뿐이다.
                     salt = None if sent_cert is not issued.cert else issued.salt_hex
-                    await asyncio.to_thread(self.store.store_certificate, issued.cert, issued.c_salt_hex, pending=salt is None)
                 envelope = {"certificate": sent_cert, "salt": salt, "body": decision.outbound_body}
                 if dest.via_ohttp:
                     envelope["certificate_profile"] = decision.cert_profile
                 if decision.ctx is not None and decision.ctx.request_ref:
                     envelope["request_ref"] = decision.ctx.request_ref  # egress 텔레메트리의 요청 상관(기관 HMAC 참조값, 바깥으로 나가지 않음)
-                active = self.policy.current().status_of(dest.dest_id) == "active"
-                result = await sender(dest, envelope, decision.path_mode or DEFAULT_PATH) if active else SendResult(0, None)
+                policy = await asyncio.to_thread(self.policy.current)
+                active = policy.status_of(dest.dest_id) == "active"
+                result = (await sender(dest, envelope, decision.path_mode or DEFAULT_PATH)
+                          if active and not self.store.write_failed else SendResult(0, None, "B-ERR"))
                 resp_kind, relay_id = result.resp_kind, result.relay_id
                 payload = result.payload or {}
                 if not active:
@@ -474,7 +478,7 @@ class GatewayPipeline:
                         decision.audit["import"] = import_result.record()
                         if not import_result.ok:
                             codes = [import_result.code]
-                            self.policy.suspend_on_import(dest.dest_id, import_result.code)
+                            await asyncio.to_thread(self.policy.suspend_on_import, dest.dest_id, import_result.code)
                         stages.append(StageResult("import", "pass" if import_result.ok else "block", [] if import_result.ok else codes, import_result.latency_ms, None if import_result.ok else import_result.detail))
                 # 8 전달
                 if codes == passed:
@@ -539,7 +543,7 @@ class GatewayPipeline:
             "policy_version": decision.policy_version,
             "scope_version": decision.scope_version,
             "defaults_used": list(decision.defaults_used),
-            "cert_hash": decision.certificate.cert_hash if decision.certificate else None,
+            "cert_hash": decision.audit.get("cert_hash"),
             "evidence_hash": evidence_hash,
             "detail": {k: decision.audit[k] for k in detail_keys if k in decision.audit},
         }
