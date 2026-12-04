@@ -1,0 +1,92 @@
+# 시연 절차서(발표 4분)와 화면 띄우기
+
+관리 대시보드(관리망 전용, IF-UI-02)와 경로 관제 대시보드(IF-UI-03·04)로 판정 기록, 흐름도의 OHTTP 표시, 시험 관측, 처리 출처 위반 뒤 자동 정지와 승인 재개, 평문 격하 차단을 차례로 보인다.
+화면과 말은 주장 수위(NFR-POL-06)를 지킨다: OHTTP 는 기관 밖 구간에서 전송·인증 계층의 귀속과 연결을 끊는다(비연결·비귀속). 조건 C1~C4(부록 9)가 성립할 때만이다. 처리 검증은 게이트웨이(경로 ③)가 맡는다.
+
+## 1. 로컬에서 전체 띄우기(Docker 없이)
+
+```bash
+# 저장소 루트. Windows Git Bash 는 .venv/Scripts, Linux 는 .venv/bin
+export PATH="$PWD/.venv/Scripts:$PATH"
+(cd frontend && npm ci && npm run build)      # 화면 빌드(frontend/dist). control·pathmon 이 /ui/ 에서 낸다
+bash scripts/local_up.sh                        # 8080~8087 여덟 서비스, 127.0.0.1 에만 묶임
+bash scripts/suite.sh local                     # (선택) 22건 회귀로 판정 기록 채우기
+bash scripts/attacks.sh local && bash scripts/path_table.sh local   # (선택) 반입 공격·경로 비교
+bash scripts/observe.sh local                   # (선택) O01·O01+·FR-TST-05 축소판, 시험 관측 기록 올리기
+```
+
+화면 주소
+
+| 화면 | 주소 | 토큰 |
+|---|---|---|
+| 관리 대시보드 | http://127.0.0.1:8087/ui/admin/ | 관리자(n2sf-admin) |
+| 경로 관제(관리망, 승인·시험 관측 포함) | http://127.0.0.1:8087/ui/pathctl/ | 관리자(n2sf-admin) |
+| 경로 관제(경계 VM 내부, 읽기만) | http://127.0.0.1:8086/ui/pathctl/ | 없음("토큰 없이 보기") |
+
+관리자 토큰(시험 발급자, 한 시간). 승인은 재개 요청을 쓴 계정과 다른 관리자가 해야 하므로 두 개를 받아 둔다.
+
+```bash
+python -m lab.tools.issuer token --sub admin-001 --role n2sf-admin --ttl 3600   # 관리자 A(재개 요청 작성)
+python -m lab.tools.issuer token --sub admin-002 --role n2sf-admin --ttl 3600   # 관리자 B(승인)
+```
+
+토큰은 화면의 입력 칸에 붙여 넣는다. 탭의 sessionStorage 에만 남고, 역할 판단은 매 요청 control 이 한다. Keycloak(--profile iam)을 쓰면 realm n2sf 의 관리자 계정으로 받은 액세스 토큰을 넣는다.
+
+화면 개발 서버(선택): `cd frontend && npm run dev` → http://127.0.0.1:5173/admin/ , /pathctl/ (127.0.0.1 에만 묶이고 `/v1` 은 control 8087 로 넘긴다).
+
+끝내기: `bash scripts/local_down.sh`. 실험 정책을 바꿨으면 먼저 `python -m lab.tools.policy apply default --live state/policy_live`.
+
+## 2. 발표 4분 순서
+
+준비: 위 1절로 띄우고 `bash scripts/observe.sh local` 을 한 번 돌려 둔다(시험 관측 탭의 결과판). 브라우저 탭 둘(관리 대시보드, 경로 관제)에 관리자 A 토큰을 넣는다. 단말·실험자 명령은 다음 환경을 둔 셸에서 한다.
+
+```bash
+export N2SF_STATE="$PWD/state/terminal" N2SF_CORE_URL=http://127.0.0.1:8080 N2SF_CONTROL_URL=http://127.0.0.1:8087
+```
+
+| 시각 | 단계 | 하는 일 | 화면에서 보일 것 |
+|---|---|---|---|
+| 0:00 | 로그인 | `python -m lab.terminal.run A01` (단말이 OIDC 토큰으로 core 에 인증) | 관리 대시보드 판정 기록 맨 위 행: PASS, 인증 단계 통과, 역할 n2sf-user |
+| 0:20 | S 라벨 첨부 | `python -m lab.terminal.run B02` (민감 문서를 외부 AI 로) | 판정 기록 새 행: BLOCK, B-GRD |
+| 0:40 | DLP B-GRD 와 기본값 칸 | 그 행을 눌러 상세 → 단계 줄의 DLP | B-GRD 의 의미·통제 ID(IF-14)·근거, policy_version·scope_version, "기본값으로 판정된 칸(defaults_used)" 목록 |
+| 1:10 | O 자료 요청과 흐름도의 OHTTP | `python -m lab.terminal.run A01` → 경로 관제 흐름도 | egress → 릴레이 A 선: "message/ohttp-req N건 · key_id 1", 릴레이 relay-lab-1. 선을 누르면 '누가 무엇을 보는가'(릴레이: 출발 주소·캡슐 크기·시각). OHTTP 상태 탭: KEM 0x0020(X25519), KDF 0x0001, AEAD 0x0001, 핀 일치 |
+| 1:40 | 시험 관측 탭 | 경로 관제 → 시험 관측 | "실제 운영에서는 볼 수 없음" 배너, 릴레이·노드가 본 것 나란히, 릴레이 바이트 비교(① 평문 대 ②③ 캡슐), 2×2 결과판(H a≈1, O0 1/N 근처), AN01, 경로 전환 표 |
+| 2:10 | 실험자 콘솔로 R01 | `python -m lab.tools.ctl node mode model_swap` → `python -m lab.terminal.attack send R01` → `python -m lab.tools.ctl node mode normal` | 판정 BLOCK D-DRF. 흐름도 릴레이 → 노드 선 빨강, 요청 추적에서 반입 판정 단계 D-DRF |
+| 2:30 | 목적지 자동 정지 | 위험·통제 탭. 이어서 `python -m lab.terminal.run A01` | PC02 발화, 자동 동작 "목적지 정지(PC02)", 흐름도 외부 노드 "목적지 정지". 다음 요청은 BLOCK B-APV |
+| 2:50 | 승인 재개 | 위험·통제 → "ext-ai 재개 요청 작성"(관리자 A) → 같은 토큰으로 "승인" → "토큰 바꾸기"로 관리자 B → "승인" | 같은 계정 승인은 GOV-POL-01 거부, 다른 관리자 승인 뒤 정책 서명 키로 재개, 정책 변경 이력에 정지·재개 요청·승인. 화면 조작이 막히면 `python -m lab.terminal.attack resume ext-ai` 가 같은 순서를 명령으로 한다 |
+| 3:30 | 평문 격하 B-PTH | `python -m lab.tools.policy apply ohttp_required --live state/policy_live` → `python -m lab.terminal.attack pc01`(평문 경로로 정상 요청 1건) | BLOCK B-PTH, 위험·통제 PC01 발화(정책 판 …-ohttp-req), 판정 기록의 policy_version 이 같은 판 |
+| 4:00 | 정리 | `python -m lab.tools.policy apply default --live state/policy_live` | 실험 정책 배너가 기본 판(평문 허용 비교 설정)으로 돌아감 |
+
+말할 것(주장 수위)
+
+- 흐름도: "DLP 를 통과한 모든 요청에 OHTTP 를 적용한다. 보호 구간은 경계 VM egress 부터 AI 쪽 OHTTP 게이트웨이까지의 기관 밖 구간이다. 기관 안은 mTLS 와 N2SF 통제가 맡는다."
+- 시험 관측: "OHTTP 는 전송·인증 계층의 귀속과 연결을 끊는다. 캡슐 안에 기관 키를 넣으면(AN01) 그 이점이 사라진다. 현행 확인서(경로 ③)는 노드에게 기관 서명 정보를 보이므로, 외부용 확인서(O2)는 12/7 뒤 과제다."
+- 자동 정지와 재개: "자동 동작은 닫는 쪽만 한다. 여는 쪽은 다른 관리자 승인과 정책 서명 키 서명을 거친다."
+- 근거를 넘는 표현은 쓰지 않는다(목록은 `frontend/shared/claims.ts` 의 BANNED_PHRASES).
+
+## 3. VM 환경에 올릴 때 화면 접속 위치
+
+| 환경 | 관리 대시보드 | 경로 관제 | 비고 |
+|---|---|---|---|
+| 다중 VM(deploy/vm) | http://192.168.60.10:8087/ui/admin/ | http://192.168.60.10:8087/ui/pathctl/ | PC(192.168.60.1)에서만. 업무망·외부망에서는 닿지 않아야 한다(E07) |
+| 단일 VM(deploy/single-vm) | http://127.0.0.1:8087/ui/admin/ | http://127.0.0.1:8087/ui/pathctl/ | VM 안 또는 SSH 포트 전달 |
+| 경계 VM 안 | - | http://pathmon:8086/ui/pathctl/ (zone_b 안에서만) | 읽기만, 승인·시험 관측 없음 |
+
+공통 이미지(Dockerfile)에는 frontend/ 와 docs/ 가 들어가지 않는다. VM 에서 화면과 실험 결과를 보려면 호스트에서 `cd frontend && npm ci && npm run build` 를 한 뒤 control(과 pathmon)에 다음을 더한 override 를 쓴다(12/7 뒤 배포물에 넣을 항목).
+
+```yaml
+services:
+  control:
+    environment: {N2SF_UI_DIR: /ui, N2SF_EXPERIMENTS_DIR: /experiments}
+    volumes: ["./frontend/dist:/ui:ro", "./docs/observation:/experiments:ro"]
+  pathmon:
+    environment: {N2SF_UI_DIR: /ui}
+    volumes: ["./frontend/dist:/ui:ro"]
+```
+
+시험 관측 기록은 실험자가 호스트에서 수집기로 모아 관리망 control 에 올린다(경계 VM 과 외부 VM 사이에 새 경로를 만들지 않는다).
+
+```bash
+python -m lab.tools.collect_observations --mode vm --ssh relay=2234 --ssh node=2235 \
+  --ssh-user n2sflab --remote-path n2sf-lab/state/obs --control http://192.168.60.10:8087
+```

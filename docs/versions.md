@@ -16,6 +16,9 @@
 | cryptography | 51.0.0 | `requirements.txt` | Apache-2.0 또는 BSD-3-Clause | Ed25519 서명, HPKE 하부 |
 | FastAPI / Starlette / uvicorn / httpx / pydantic | 0.165.1 / 1.10.0 / 0.55.0 / 0.29.0 / 2.14.4 | `requirements.txt` | MIT / BSD-3-Clause / BSD-3-Clause / BSD-3-Clause / MIT | 서비스·HTTP |
 | PyJWT / jsonschema / PyYAML / pytest | 2.15.1 / 4.26.0 / 6.0.4 / 9.2.0 | `requirements.txt` | MIT / MIT / MIT / MIT | OIDC 검증, 스키마, 설정, 시험 |
+| 화면 실행 의존성: react / react-dom / @xyflow/react | 19.3.1 / 19.3.1 / 13.0.3 | `frontend/package.json`, `frontend/package-lock.json` | MIT / MIT / MIT | 관리·관제 대시보드(IF-UI-02·03), 흐름도. 빌드 산출물에 들어가는 것은 이 셋뿐이다 |
+| 화면 개발 의존성: vite / @vitejs/plugin-react / typescript / vitest / jsdom / @testing-library/react·dom / json-schema-to-typescript | 8.4.1 / 6.3.1 / 7.0.2 / 5.1.2 / 31.0.1 / 16.3.3·10.4.2 / 16.0.0 | 같은 곳 | MIT / MIT / Apache-2.0 / MIT / MIT / MIT / MIT | 빌드, 타입 검사, 화면 시험, 스키마 → 타입 생성. 간접 의존성 중 lightningcss(MPL-2.0, 빌드 때만), argparse(PSF-2.0), lru-cache(BlueOak-1.0.0)는 개발 전용이며 산출물에 들어가지 않는다. `npm audit` 0건(2026-12-04) |
+| Node.js / npm | 22.12 이상(검증 24.21.0) / 검증 11.19.0 | `frontend/package.json` `engines`(node 하한) | MIT / Artistic-2.0 | 화면 빌드·시험(서비스 실행에는 필요 없음) |
 | DeepProve | 미사용 | - | 미사용, 조건 확인 필요 | 노드 증명 후보. 이번 범위에서 쓰지 않음 |
 | osquery | 미사용 | - | 미사용, 조건 확인 필요 | 단말 상태 수집 후보. 이번 범위에서 쓰지 않음 |
 

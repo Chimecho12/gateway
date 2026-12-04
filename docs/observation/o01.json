@@ -1,0 +1,181 @@
+{
+  "generated_at": 1796340612.474,
+  "fixed_at": "2026-12-04",
+  "requests_per_path": 3,
+  "paths": [
+    {
+      "path": "plain",
+      "label": "① 평문 중계",
+      "policy_version": "p-2026-12-04-lab-1",
+      "relay": {
+        "records": 3,
+        "plaintext_visible": 3,
+        "content_types": [
+          "application/json"
+        ],
+        "bytes": [
+          3067,
+          3067,
+          3067
+        ]
+      },
+      "node": {
+        "records": 3,
+        "inst_fields_present": 3,
+        "inst_fields": [
+          "certificate.catalog_hash",
+          "certificate.device_posture_hash",
+          "certificate.policy_version",
+          "certificate.registry_snapshot",
+          "certificate.request_ref",
+          "certificate.scope_version",
+          "certificate.session.session_key",
+          "certificate.sig.key_id",
+          "certificate.terminal_ref",
+          "certificate.user_ref"
+        ],
+        "connection_fields": [],
+        "src_addrs": [
+          "127.0.0.1"
+        ]
+      },
+      "replies": [
+        {
+          "action": "PASS",
+          "codes": [
+            "PASS"
+          ]
+        },
+        {
+          "action": "PASS",
+          "codes": [
+            "PASS"
+          ]
+        },
+        {
+          "action": "PASS",
+          "codes": [
+            "PASS"
+          ]
+        }
+      ],
+      "expect": "중계자가 평문을 봄(릴레이 평문 보임 ≥ 1)",
+      "observed": "릴레이 평문 보임 3/3건",
+      "verdict": "met",
+      "note": "경로 ①은 비교용 실험 정책(transport.mode = plain_allowed)에서만 나간다."
+    },
+    {
+      "path": "ohttp-only",
+      "label": "② OHTTP 단독",
+      "policy_version": "p-2026-12-04-lab-1-ohttp-only",
+      "relay": {
+        "records": 3,
+        "plaintext_visible": 0,
+        "content_types": [
+          "message/ohttp-req"
+        ],
+        "bytes": [
+          859,
+          859,
+          859
+        ]
+      },
+      "node": {
+        "records": 3,
+        "inst_fields_present": 0,
+        "inst_fields": [],
+        "connection_fields": [],
+        "src_addrs": [
+          "127.0.0.1"
+        ]
+      },
+      "replies": [
+        {
+          "action": "PASS",
+          "codes": [
+            "PASS"
+          ]
+        },
+        {
+          "action": "PASS",
+          "codes": [
+            "PASS"
+          ]
+        },
+        {
+          "action": "PASS",
+          "codes": [
+            "PASS"
+          ]
+        }
+      ],
+      "expect": "릴레이는 암호문(평문 보임 0), 노드의 기관 식별 필드 0",
+      "observed": "릴레이 평문 보임 0/3건, 노드 기관 식별 필드 있음 0/3건(연결 계층 0종)",
+      "verdict": "met",
+      "note": null
+    },
+    {
+      "path": "ohttp",
+      "label": "③ OHTTP + 게이트웨이",
+      "policy_version": "p-2026-12-04-lab-1",
+      "relay": {
+        "records": 3,
+        "plaintext_visible": 0,
+        "content_types": [
+          "message/ohttp-req"
+        ],
+        "bytes": [
+          3951,
+          3951,
+          3951
+        ]
+      },
+      "node": {
+        "records": 3,
+        "inst_fields_present": 3,
+        "inst_fields": [
+          "certificate.catalog_hash",
+          "certificate.device_posture_hash",
+          "certificate.policy_version",
+          "certificate.registry_snapshot",
+          "certificate.request_ref",
+          "certificate.scope_version",
+          "certificate.session.session_key",
+          "certificate.sig.key_id",
+          "certificate.terminal_ref",
+          "certificate.user_ref",
+          "header.n2sf-certificate",
+          "header.n2sf-salt"
+        ],
+        "connection_fields": [],
+        "src_addrs": [
+          "127.0.0.1"
+        ]
+      },
+      "replies": [
+        {
+          "action": "PASS",
+          "codes": [
+            "PASS"
+          ]
+        },
+        {
+          "action": "PASS",
+          "codes": [
+            "PASS"
+          ]
+        },
+        {
+          "action": "PASS",
+          "codes": [
+            "PASS"
+          ]
+        }
+      ],
+      "expect": "릴레이는 암호문(평문 보임 0), 노드의 기관 식별 필드 0",
+      "observed": "릴레이 평문 보임 0/3건, 노드 기관 식별 필드 있음 3/3건(연결 계층 0종)",
+      "verdict": "not_met",
+      "note": "현행 확인서(O1)가 캡슐 안에서 기관 서명 key_id·세션 연쇄 등을 노드에 보인다. 연결 계층(출발 주소·인증 헤더) 식별은 없음. 외부용 확인서(O2)로 해소할 항목이며 12/7 뒤."
+    }
+  ]
+}

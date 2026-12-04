@@ -12,7 +12,7 @@ core·egress 가 보내는 텔레메트리 이벤트 v1(`backend/common/telemetr
 | 규칙 | 구현 | 동작 |
 |---|---|---|
 | PC01 평문 격하 | 예 | B-PTH 이벤트를 규칙 적중으로 기록(이벤트·정책 판 포함). 차단 자체는 egress TransportGuard 가 이미 했다 |
-| PC02 처리 출처 위반 | 예 | 반입 판정 D-FNO 또는 D-DRF 1건이면 목적지 자동 정지(정책 `auto_rules.suspend_on` ∩ {D-FNO, D-DRF}). 상태 파일에 서명 없이 정지만 적는다. 이후 core 가 B-APV 로 막는다. 재개는 제안만 남기고 control 에서 승인·서명해야 한다 |
+| PC02 처리 출처 위반 | 예 | 반입 판정 D-FNO 또는 D-DRF 1건이면 목적지 자동 정지(정책 `auto_rules.suspend_on` ∩ {D-FNO, D-DRF}). 상태 파일에 서명 없이 정지만 적는다. 이후 core 가 B-APV 로 차단한다. 재개는 제안만 남기고 control 에서 승인·서명해야 한다 |
 | PC03~PC09 | 아니오 | `state: not_implemented` 로 보인다 |
 
 자동 동작은 닫는 쪽(정지·차단)만 할 수 있다. `AutoAction` 은 여는 동작을 만들면 예외를 내고, 여는 동작(`ControlProposal`)은 적용하지 않은 제안으로만 남는다.
@@ -30,6 +30,8 @@ core·egress 가 보내는 텔레메트리 이벤트 v1(`backend/common/telemetr
 | GET | `/v1/actions` | 자동 동작(닫는 쪽)과 재개 제안 |
 | GET | `/v1/alerts` | 규칙 적중 기록 |
 | GET | `/healthz` | 상태 |
+| GET | `/v1/pathmon/{flow,requests,ohttp,rules,actions,alerts}`, `/v1/pathmon/requests/{ref}` | 위 읽기 API 의 별칭(control 중계와 같은 경로). 경로 관제 화면이 어느 서버에서 열려도 같은 경로를 쓰게 한다 |
+| GET | `/ui/pathctl/` | 경로 관제 화면(`frontend/dist`, `N2SF_UI_DIR`). 읽기만, 승인·시험 관측 없음. 정적 파일은 빌드 목록의 열쇠로만 찾는다(`backend/common/webui.py`) |
 
 읽기 API 는 경계 VM 밖에 열지 않는다. 관리망에서는 control 의 `/v1/pathmon/*` 중계로 본다(관리자 토큰 필요).
 

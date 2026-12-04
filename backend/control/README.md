@@ -24,8 +24,10 @@
 | GET | `/v1/pathmon/{flow,requests,ohttp,rules,actions,alerts}`, `/v1/pathmon/requests/{ref}` | admin | pathmon 읽기 중계 |
 | POST | `/v1/observations` | admin | 시험 관측 올리기 `{"records": [...]}`(호스트 수집기) |
 | GET | `/v1/observations?observer=relay` | admin | 시험 관측 보기(배너, resource `test-observations`) |
+| GET | `/v1/experiments` | admin | 실험 결과(O01, O01+, FR-TST-05 축소판, 경로 비교표). `docs/observation/*.json`(또는 `N2SF_EXPERIMENTS_DIR`)을 읽기만 한다. 배너, resource `test-experiments` |
+| GET | `/ui/admin/`, `/ui/pathctl/` | 없음(화면 안 API 가 토큰 요구) | 관리 대시보드·경로 관제 화면(`frontend/dist`, `N2SF_UI_DIR`). CSP·nosniff·frame-ancestors none |
 
-토큰이 없거나 틀리면 401, 역할이 모자라면 403 이다.
+토큰이 없거나 틀리면 401, 역할이 모자라면 403 이다. 화면 정적 파일만 토큰 없이 받는다(빌드 산출물을 훑어 만든 목록의 열쇠로만 찾으므로 경로 순회가 되지 않는다).
 
 ## 실행
 
@@ -34,4 +36,4 @@ N2SF_STATE=state/control N2SF_POLICY_LIVE_DIR=state/policy_live N2SF_CONTROL_DAT
   N2SF_CORE_URL=http://127.0.0.1:8080 N2SF_PATHMON_URL=http://127.0.0.1:8086 python -m uvicorn lab.services.control_app:app --port 8087
 ```
 
-정책 서명 키는 `state/admin/keys/policy_signing.json`(또는 `N2SF_POLICY_SIGNING_KEY`)에서 읽는다. 시험: `test_path_control.py`(CT01~CT03, PC02).
+정책 서명 키는 `state/admin/keys/policy_signing.json`(또는 `N2SF_POLICY_SIGNING_KEY`)에서 읽는다. 시험: `test_path_control.py`(CT01~CT03, PC02), `test_frontend.py`(UI02~UI05: 정적 파일·경로 순회·실험 결과 API).

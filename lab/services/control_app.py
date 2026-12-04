@@ -15,11 +15,15 @@
   GET  /v1/pathmon/{flow|requests|ohttp|rules|actions|alerts}, /v1/pathmon/requests/{ref}  pathmon 읽기 중계
   POST /v1/observations                        호스트 수집기가 시험 관측 기록을 올림
   GET  /v1/observations                        시험 관측(배너 포함)
+  GET  /v1/experiments                         관측 시나리오·축소 실험 결과(docs/observation/*.json, 배너 포함, 읽기 전용)
+  GET  /ui/admin/, /ui/pathctl/                관리 대시보드·경로 관제 화면(frontend/dist 정적 파일, N2SF_UI_DIR)
   GET  /healthz
 """
 from __future__ import annotations
 
 import base64
+import json
+import os
 from pathlib import Path
 
 import httpx
@@ -27,9 +31,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from backend.common import http as safe_http
+from backend.common.observation import BANNER
 from backend.common.oidc import AuthError, TokenVerifier
 from backend.common.policy import load_bundle
 from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
+from backend.common.webui import StaticUI
 from backend.control.approvals import Actor, ApprovalBook, ApprovalError, actor_ref
 from backend.control.observations import ObservationStore
 from lab import config
@@ -39,6 +45,14 @@ from lab.store import load_ring, load_signing_key, read_json
 MAX_UPLOAD = 1024 * 1024
 app = FastAPI(title="control")
 _parts: dict = {}
+ui = StaticUI(Path(os.environ["N2SF_UI_DIR"]) if os.environ.get("N2SF_UI_DIR") else None, ("admin", "pathctl"))
+EXPERIMENTS = ("o01", "o01plus", "fr_tst_05", "path_comparison")
+MAX_EXPERIMENT_BYTES = 256 * 1024
+
+
+def experiments_dir() -> Path:
+    env = os.environ.get("N2SF_EXPERIMENTS_DIR")
+    return Path(env) if env else Path(__file__).resolve().parents[2] / "docs" / "observation"
 
 
 def parts() -> dict:
@@ -238,3 +252,32 @@ async def observations(request: Request, observer: str | None = None, limit: int
     if (denied := _admin(request)) is not None:
         return denied
     return parts()["observations"].view(observer, limit)
+
+
+@app.get("/v1/experiments")
+async def experiments(request: Request):
+    """testkit/observation 이 남긴 결과 JSON 을 그대로 보여 준다(실험자 전용, 원문 없음). 없는 결과는 빠진다."""
+    if (denied := _admin(request)) is not None:
+        return denied
+    base = experiments_dir()
+    results: dict = {}
+    for name in EXPERIMENTS:
+        path = base / f"{name}.json"
+        try:
+            if path.is_file() and path.stat().st_size <= MAX_EXPERIMENT_BYTES:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    results[name] = data
+        except (OSError, ValueError):
+            continue
+    return {"banner": BANNER, "resource": "test-experiments", "results": results}
+
+
+@app.get("/ui")
+async def ui_root():
+    return ui.response("")
+
+
+@app.get("/ui/{rel:path}")
+async def ui_file(rel: str):
+    return ui.response(rel)

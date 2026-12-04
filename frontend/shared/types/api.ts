@@ -1,0 +1,310 @@
+// control·pathmon 읽기 API 응답 타입. 스키마 파일이 있는 자료는 생성 타입(./generated)을 그대로 쓰고,
+// 여기에는 스키마가 없는 관제·승인·관측 응답만 둔다(w2-dev-b 보고서 (다) 형식). 같은 필드를 다시 정의하지 않는다.
+import type { PolicyBundle, TelemetryEvent, VerdictRecord } from "./generated";
+
+export type { VerdictRecord, TelemetryEvent, PolicyBundle };
+
+export type Health = "ok" | "warn" | "bad";
+export type Transport = NonNullable<TelemetryEvent["transport"]>;
+export type Verdict = TelemetryEvent["verdict"];
+export type Stage = TelemetryEvent["stage"];
+
+export interface VerdictList {
+  record_version: VerdictRecord["record_version"];
+  count: number;
+  records: VerdictRecord[];
+}
+
+type Destination = PolicyBundle["destinations"][number];
+type BundleTransport = PolicyBundle["transport"];
+
+/** GET /v1/policy(control): 서명된 정책 묶음에서 화면에 필요한 칸만, 목적지는 실효 상태와 함께 */
+export interface PolicyView {
+  policy_version: PolicyBundle["policy_version"];
+  scope_version: PolicyBundle["scope_version"];
+  bundle_hash: string;
+  signer_key_id: string;
+  transport: {
+    mode: BundleTransport["mode"];
+    relays: BundleTransport["relays"];
+    key_pins: BundleTransport["key_pins"];
+    padding: BundleTransport["padding"];
+    unencapsulated_response: BundleTransport["unencapsulated_response"];
+  };
+  experiments: PolicyBundle["experiments"];
+  auto_rules: PolicyBundle["auto_rules"];
+  destinations: {
+    dest_id: Destination["dest_id"];
+    operator: Destination["operator"];
+    grade_ceiling: Destination["grade_ceiling"];
+    route: Destination["route"];
+    status: "active" | "suspended" | null;
+    approved_node_kids: Destination["approved_node_kids"];
+    approved_models: { model_id: string; file_sha256: string }[];
+  }[];
+}
+
+export interface StatBlock {
+  count: number;
+  verdicts: Partial<Record<Verdict, number>>;
+  codes: Record<string, number>;
+  last_codes: string[];
+  last_ts: number | null;
+  transports: Partial<Record<Transport, number>>;
+  health: Health;
+}
+
+export type SegmentId = "terminal-core" | "core-egress" | "core-node_int" | "egress-relay" | "relay-node";
+
+export interface Segment extends StatBlock {
+  segment_id: SegmentId;
+  from: string;
+  to: string;
+  protection: string;
+  sees: Record<string, string>;
+}
+
+/** GET /v1/pathmon/flow */
+export interface FlowView {
+  policy_version: string;
+  transport_mode: BundleTransport["mode"];
+  segments: Segment[];
+  relays: (StatBlock & { relay_id: string })[];
+  destinations: (StatBlock & { dest_id: string; status: "active" | "suspended" | "unknown" })[];
+}
+
+/** GET /v1/pathmon/requests */
+export interface RequestList {
+  count: number;
+  requests: {
+    request_ref: string;
+    last_stage: Stage;
+    verdict: Verdict;
+    codes: string[];
+    dest_id: string | null;
+    transport: TelemetryEvent["transport"];
+    policy_version: string | null;
+    ts: number;
+  }[];
+}
+
+export interface TraceStep {
+  stage: Stage;
+  source: TelemetryEvent["source"];
+  verdict: Verdict;
+  codes: string[];
+  controls: { code: string; control_id: string }[];
+  transport: TelemetryEvent["transport"];
+  relay_id: string | null;
+  dest_id: string | null;
+  key_id: number | null;
+  resp_kind: TelemetryEvent["resp_kind"];
+  latency_ms: number;
+  policy_version: string | null;
+  ts: number;
+}
+
+/** GET /v1/pathmon/requests/{request_ref} */
+export interface TraceView {
+  request_ref: string;
+  steps: TraceStep[];
+}
+
+/** GET /v1/pathmon/ohttp */
+export interface OhttpView {
+  key_id: number | null;
+  kem_id: string;
+  kdf_id: string;
+  aead_id: string;
+  suite: string;
+  key_config_sha256: string | null;
+  pins: { dest_id: string; key_id: number; config_sha256: string; state: "match" | "mismatch" | "unknown" }[];
+  counts: { "message/ohttp-req": number; "message/ohttp-res": number };
+  unencapsulated_responses: number;
+  unencapsulated_policy: BundleTransport["unencapsulated_response"] | null;
+}
+
+export interface RuleRow {
+  rule_id: string;
+  name: string;
+  trigger: string;
+  action: string;
+  priority: string;
+  implemented: boolean;
+  state: "idle" | "triggered" | "not_implemented";
+  hits: number;
+  last_ts: number | null;
+  last_dest_id: string | null;
+  last_code: string | null;
+  last_policy_version: string | null;
+}
+
+/** GET /v1/pathmon/rules */
+export interface RulesView {
+  policy_version: string;
+  rules: RuleRow[];
+  destinations: Record<string, string>;
+}
+
+/** GET /v1/pathmon/actions: 자동 동작(닫는 방향)과 제안(여는 방향, 미적용) */
+export interface ActionsView {
+  auto_actions: {
+    action_id: number;
+    rule_id: string;
+    kind: "block" | "suspend_destination" | "stop_all_sending";
+    dest_id: string | null;
+    reason_code: string;
+    policy_version: string | null;
+    ts: number;
+    applied: boolean;
+    result: string;
+  }[];
+  proposals: {
+    proposal_id: number;
+    rule_id: string;
+    kind: "resume_destination" | "switch_relay" | "update_pin";
+    dest_id: string | null;
+    reason_code: string;
+    ts: number;
+    requires: string;
+    applied: boolean;
+  }[];
+}
+
+/** GET /v1/pathmon/alerts */
+export interface AlertsView {
+  alerts: {
+    rule_id: string;
+    code: string;
+    dest_id: string | null;
+    request_ref: string | null;
+    stage: Stage;
+    source: TelemetryEvent["source"];
+    transport: TelemetryEvent["transport"];
+    policy_version: string | null;
+    ts: number;
+  }[];
+}
+
+export interface ApprovalProposal {
+  proposal_id: number;
+  kind: "resume_destination";
+  dest_id: string;
+  status: "pending" | "approved" | "rejected";
+  author_ref: string;
+  approver_ref: string | null;
+  policy_version: string;
+  reason: string;
+  created_at: number;
+  decided_at: number | null;
+  signature_key_id: string | null;
+  status_seq: number | null;
+}
+
+export interface ApprovalHistory {
+  seq: number;
+  ts: number;
+  kind: string;
+  proposal_id?: number;
+  actor_ref?: string;
+  reason?: string;
+  proposal?: ApprovalProposal;
+  dest_id?: string;
+}
+
+/** GET /v1/approvals(control) */
+export interface ApprovalsView {
+  proposals: ApprovalProposal[];
+  history: ApprovalHistory[];
+}
+
+export interface ObservationRecord {
+  obs_version: "1";
+  ts: number;
+  observer: "relay" | "node";
+  observer_id: string;
+  endpoint: string;
+  path: "ohttp" | "plain";
+  src_addr: string | null;
+  content_type: string | null;
+  bytes: number;
+  body_sha256: string;
+  plaintext_visible: boolean;
+  inst_fields_present: boolean;
+  inst_fields: string[];
+}
+
+/** GET /v1/observations(control, 실험자 전용 자원) */
+export interface ObservationsView {
+  banner: string;
+  resource: "test-observations";
+  count: number;
+  records: ObservationRecord[];
+  summary: Record<string, Partial<Record<"records" | "plaintext_visible" | "inst_fields_present" | "path_ohttp" | "path_plain", number>>>;
+}
+
+export type Judgement = "met" | "not_met" | "precondition";
+
+export interface WilsonResult {
+  label: string;
+  features: string[];
+  n: number;
+  correct: number;
+  accuracy: number;
+  ci_low: number;
+  ci_high: number;
+  chance: number;
+  expect: string;
+  criterion: string;
+  verdict: Judgement;
+}
+
+export interface O01Path {
+  path: "plain" | "ohttp-only" | "ohttp";
+  label: string;
+  policy_version: string | null;
+  relay: { records: number; plaintext_visible: number; content_types: string[]; bytes: number[] };
+  node: { records: number; inst_fields_present: number; inst_fields: string[] };
+  expect: string;
+  observed: string;
+  verdict: Judgement;
+  note: string | null;
+}
+
+export interface O01PlusRow {
+  path: "plain" | "ohttp-only" | "ohttp";
+  label: string;
+  exposed: number;
+  total: number;
+  expect: string;
+  verdict: Judgement;
+}
+
+export interface PathRow {
+  aid: string;
+  title: string;
+  path2: string;
+  path3: string;
+  expect3: string;
+  ok: boolean;
+}
+
+/** GET /v1/experiments(control, 실험자 전용 자원): testkit/observation 이 docs/observation 에 쓴 결과 */
+export interface ExperimentsView {
+  banner: string;
+  resource: "test-experiments";
+  results: {
+    o01?: { generated_at: number; paths: O01Path[] };
+    o01plus?: { generated_at: number; candidates: number; samples: number; rows: O01PlusRow[] };
+    fr_tst_05?: {
+      generated_at: number;
+      fixed_at: string;
+      seed: number;
+      institutions: number;
+      per_institution: number;
+      configs: Partial<Record<"H" | "O0" | "O1" | "O2" | "AN01", WilsonResult>>;
+      later: string[];
+    };
+    path_comparison?: { generated_at: number; policy_version: string | null; rows: PathRow[] };
+  };
+}

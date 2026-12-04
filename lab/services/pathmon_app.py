@@ -13,11 +13,14 @@ core·egress 의 텔레메트리 이벤트 v1 을 받아 집계하고 위험 규
   GET  /v1/rules                   위험 규칙 PC01~PC09 상태
   GET  /v1/actions                 자동 동작 기록(닫는 방향만)과 제안(여는 방향, 미적용)
   GET  /v1/alerts                  규칙 발화 기록(요청 참조값·코드·정책 버전)
+  GET  /v1/pathmon/...             위 읽기 API 의 별칭(control 중계와 같은 경로, 경로 관제 화면용)
+  GET  /ui/pathctl/                경로 관제 화면(frontend/dist 정적 파일, N2SF_UI_DIR). 관리 대시보드는 내지 않는다.
   GET  /healthz
 """
 from __future__ import annotations
 
 import base64
+import os
 from dataclasses import asdict
 from pathlib import Path
 
@@ -27,6 +30,7 @@ from fastapi.responses import JSONResponse
 from backend.common.canonical import sha256_hex
 from backend.common.policy import load_bundle
 from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
+from backend.common.webui import StaticUI
 from backend.pathmon.monitor import Pathmon
 from lab import config
 from lab.store import load_ring, read_json
@@ -34,6 +38,7 @@ from lab.store import load_ring, read_json
 MAX_EVENT_BYTES = 16 * 1024
 app = FastAPI(title="pathmon")
 _parts: dict = {}
+ui = StaticUI(Path(os.environ["N2SF_UI_DIR"]) if os.environ.get("N2SF_UI_DIR") else None, ("pathctl",))
 
 
 def monitor() -> Pathmon:
@@ -115,3 +120,34 @@ async def actions():
 @app.get("/v1/alerts")
 async def alerts(limit: int = 100):
     return {"alerts": list(monitor().rules.hit_log)[-max(1, min(limit, 500)):]}
+
+
+ALIASES = {"flow": flow, "ohttp": ohttp, "rules": rules, "actions": actions}
+
+
+@app.get("/v1/pathmon/{view}")
+async def alias_view(view: str, limit: int = 50):
+    """경로 관제 화면이 control 중계(/v1/pathmon/*)와 같은 경로로 읽게 하는 별칭. 읽기 전용."""
+    if view == "requests":
+        return await requests(limit)
+    if view == "alerts":
+        return await alerts(limit)
+    handler = ALIASES.get(view)
+    if handler is None:
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    return await handler()
+
+
+@app.get("/v1/pathmon/requests/{request_ref}")
+async def alias_trace(request_ref: str):
+    return await trace(request_ref)
+
+
+@app.get("/ui")
+async def ui_root():
+    return ui.response("")
+
+
+@app.get("/ui/{rel:path}")
+async def ui_file(rel: str):
+    return ui.response(rel)

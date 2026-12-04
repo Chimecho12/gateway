@@ -1,0 +1,88 @@
+/* 생성물: 손으로 고치지 않는다.
+ * 원본: backend/common/schemas/policy_bundle.schema.json (urn:n2sf:policy:bundle:1)
+ * 다시 만들기: cd frontend && npm run gen
+ */
+
+/**
+ * 정책 묶음(DR-SCH-08) / 원본은 config/policy/policy.json. provision 이 계산값(key_pins 의 config_sha256)을 채운 뒤 정책 서명 키(Ed25519, sig = {key_id, value})로 서명해 core 상태 디렉터리에 둔다. core 는 기동 때 서명을 검증하고 적재한다.
+ */
+export interface PolicyBundle {
+  bundle_version: "1";
+  policy_version: string;
+  scope_version: string;
+  description?: string;
+  transport: {
+    mode: "ohttp_required" | "plain_allowed";
+    relays: {
+      relay_id: string;
+      operator: string;
+      role: string;
+    }[];
+    key_pins: {
+      dest_id: string;
+      key_id: number;
+      config_sha256: string;
+    }[];
+    padding: {
+      enabled: boolean;
+      bucket_bytes: number;
+    };
+    unencapsulated_response: "discard";
+  };
+  /**
+   * @minItems 1
+   */
+  destinations: [
+    {
+      dest_id: string;
+      operator: string;
+      description?: string;
+      grade_ceiling: "O" | "S" | "C";
+      status: "active" | "suspended";
+      route: "ohttp" | "internal";
+      /**
+       * @minItems 1
+       */
+      request_models: [string, ...string[]];
+      approved_node_kids: string[];
+      approved_models: {
+        model_id: string;
+        file_sha256: string;
+        deepprove_commitment: string | null;
+      }[];
+    },
+    ...{
+      dest_id: string;
+      operator: string;
+      description?: string;
+      grade_ceiling: "O" | "S" | "C";
+      status: "active" | "suspended";
+      route: "ohttp" | "internal";
+      /**
+       * @minItems 1
+       */
+      request_models: [string, ...string[]];
+      approved_node_kids: string[];
+      approved_models: {
+        model_id: string;
+        file_sha256: string;
+        deepprove_commitment: string | null;
+      }[];
+    }[],
+  ];
+  auto_rules: {
+    suspend_on: ("D-FNO" | "D-DRF" | "D-SWP" | "D-RPL" | "D-EVI")[];
+  };
+  experiments: {
+    /**
+     * true 일 때만 경로 ②(OHTTP 단독, 확인서·처리 증거 끔)를 허용한다
+     */
+    ohttp_only: boolean;
+  };
+  sig?: {
+    key_id: string;
+    value: string;
+  };
+}
+
+export const PolicyBundleSchemaId = "urn:n2sf:policy:bundle:1" as const;

@@ -1,0 +1,195 @@
+"""FR-TST-05 발표 전 축소판: AT01(메타데이터만의 귀속, 중립 내용) H 대 O0, N = 2, 그리고 음성 대조 AN01.
+
+질문: 노드 운영자가 노드에서 보이는 것만으로 요청을 보낸 기관을 맞힐 수 있는가(귀속 정확도 a).
+  H    경로 ① + 기관 API 키(현행 상용 API 방식): 노드는 기관별 출발 주소와 Authorization 헤더를 본다.
+  O0   경로 ②(OHTTP 단독, 식별자 없음): 기관이 같은 릴레이·같은 키 설정을 쓰고(C1·C2), 캡슐 안에 기관 식별 정보가 없다(C3·C4).
+       노드는 릴레이 주소와 캡슐을 연 뒤의 중립 요청만 본다.
+  AN01 O0 + 캡슐 안 기관 API 키(C3 위반): 조건 하나를 끄면 이점이 사라지는지 본다.
+요청은 실제 코드로 만든다: BHTTP 부호화(backend/ohttp/bhttp.py)와 HPKE 캡슐(backend/ohttp/capsule.py)로 봉하고 노드 쪽에서 열어
+그 결과에서만 특징을 뽑는다. 기관 식별 필드 판정은 노드가 쓰는 것과 같은 backend.common.observation.inst_fields 다.
+귀속자는 학습 요청에서 '특징 → 기관' 다수결 표를 만들고, 표에 없거나 동률이면 고정 시드 난수로 고른다.
+기관 이름·주소·API 키는 이 실험 안에서만 만든 합성값이며 결과 파일에는 남기지 않는다.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import random
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+
+from backend.common.observation import inst_fields
+from backend.ohttp import bhttp, capsule
+from testkit.observation import criteria, report
+from testkit.observation.stats import judge, wilson
+
+RELAY_ADDR = "203.0.113.5"  # 문서용 주소 범위(TEST-NET-3), 모든 기관이 같은 릴레이를 쓴다(C2)
+NEUTRAL = (
+    "회의록 작성 형식을 알려 주세요.",
+    "보도자료 문장을 더 쉽게 다듬는 방법은?",
+    "엑셀에서 날짜별 합계를 내는 방법을 알려 주세요.",
+    "공개 통계 표를 읽는 순서를 설명해 주세요.",
+    "행사 안내문 제목 세 가지를 제안해 주세요.",
+    "업무 메일 맺음말 예시를 보여 주세요.",
+    "발표 자료 목차를 짜는 요령은?",
+    "맞춤법 검사에서 자주 틀리는 표현은?",
+    "교육 일정 안내 문구를 짧게 써 주세요.",
+    "설문 문항을 중립적으로 쓰는 방법은?",
+    "표와 그림 번호를 붙이는 규칙을 알려 주세요.",
+    "공고문에 들어갈 항목을 나열해 주세요.",
+)
+
+
+@dataclass(frozen=True)
+class Institution:
+    name: str
+    addr: str
+    api_key: str
+
+
+@dataclass(frozen=True)
+class NodeView:
+    """노드가 한 요청에서 보는 것(값). 귀속자는 이것만 쓴다."""
+
+    src_addr: str
+    id_headers: tuple[tuple[str, str], ...]
+    content_digest: str
+    inst_field_names: tuple[str, ...]
+
+    def features(self) -> tuple:
+        return (self.src_addr, self.id_headers, self.content_digest)
+
+
+def institutions(rng: random.Random, n: int) -> list[Institution]:
+    return [Institution(f"inst-{i + 1}", f"198.51.100.{10 * (i + 1)}", f"lab-{rng.getrandbits(64):016x}") for i in range(n)]
+
+
+def _request(content: str, headers: list[tuple[str, str]]) -> bhttp.Request:
+    return bhttp.Request("POST", "https", "ai.example", "/v1/chat/completions", [("content-type", "application/json"), *headers],
+                         content.encode("utf-8"))
+
+
+def _view(src: str, req: bhttp.Request) -> NodeView:
+    names = inst_fields(None, [k for k, _ in req.headers])
+    id_headers = tuple(sorted((k, v) for k, v in req.headers if f"header.{k}" in names))
+    return NodeView(src, id_headers, hashlib.sha256(req.content).hexdigest(), tuple(names))
+
+
+class Node:
+    """OHTTP 게이트웨이를 겸한 외부 노드. 캡슐을 열고 그 뒤에 보이는 것만 돌려준다."""
+
+    def __init__(self) -> None:
+        sk, pk = capsule.generate_keypair()
+        self.key_id = 1
+        self.sk = sk
+        self.config = capsule.key_config(self.key_id, pk)
+
+    def receive_plain(self, src: str, wire: bytes) -> NodeView:
+        return _view(src, bhttp.decode_request(wire))
+
+    def receive_capsule(self, src: str, enc_request: bytes) -> NodeView:
+        inner, _ = capsule.open_request(self.key_id, self.sk, enc_request)
+        return _view(src, bhttp.decode_request(inner))
+
+
+def send(config: str, inst: Institution, content: str, node: Node) -> NodeView:
+    if config == "H":  # 기관이 직접(경로 ①) 상용 API 로 보낸다
+        return node.receive_plain(inst.addr, bhttp.encode_request(_request(content, [("authorization", f"Bearer {inst.api_key}")])))
+    headers = [("x-api-key", inst.api_key)] if config == "AN01" else []
+    enc, _ = capsule.seal_request(node.config, bhttp.encode_request(_request(content, headers)))
+    return node.receive_capsule(RELAY_ADDR, enc)  # 릴레이는 출발 주소를 자기 주소로 바꿔 넘긴다
+
+
+def attribute(config: str, insts: list[Institution], rng: random.Random, node: Node, train: int, test: int) -> dict:
+    """다수결 표 두 단(전체 특징 → 연결 계층 특징만)으로 귀속한다. 표에 없거나 동률이면 고정 시드 난수로 고른다."""
+    full: dict[tuple, Counter] = defaultdict(Counter)
+    link: dict[tuple, Counter] = defaultdict(Counter)
+    for inst in insts:
+        for _ in range(train):
+            view = send(config, inst, rng.choice(NEUTRAL), node)
+            full[view.features()][inst.name] += 1
+            link[view.features()[:2]][inst.name] += 1
+    correct = total = 0
+    seen_fields: set[str] = set()
+    for inst in insts:
+        for _ in range(test):
+            view = send(config, inst, rng.choice(NEUTRAL), node)
+            seen_fields.update(view.inst_field_names)
+            votes = full.get(view.features()) or link.get(view.features()[:2])
+            if votes:
+                top = max(votes.values())
+                guess = rng.choice(sorted(k for k, v in votes.items() if v == top))
+            else:
+                guess = rng.choice([i.name for i in insts])
+            correct += guess == inst.name
+            total += 1
+    return {"n": total, "correct": correct, "seen_fields": sorted(seen_fields)}
+
+
+LABELS = {
+    "H": ("경로 ① + 기관 API 키(현행 상용 API 방식)", ["출발 주소: 기관별", "Authorization 헤더(기관 API 키)", "중립 내용"]),
+    "O0": ("경로 ②(OHTTP 단독, 식별자 없음)", ["출발 주소: 공용 릴레이", "캡슐 안 헤더: 식별 정보 없음", "중립 내용"]),
+    "AN01": ("O0 + 캡슐 안 기관 API 키(C3 위반)", ["출발 주소: 공용 릴레이", "캡슐 안 x-api-key(기관 키)", "중립 내용"]),
+}
+
+
+def run(seed: int = criteria.SEED, n_inst: int = criteria.INSTITUTIONS, train: int = criteria.TRAIN_PER_INSTITUTION,
+        test: int = criteria.TEST_PER_INSTITUTION) -> dict:
+    rng = random.Random(seed)
+    insts = institutions(rng, n_inst)
+    node = Node()
+    chance = 1 / n_inst
+    configs: dict[str, dict] = {}
+    plan = [("H", *criteria.AT01["H"]), ("O0", *criteria.AT01["O0"]), ("AN01", *criteria.AN01)]
+    for name, kind, expect, criterion in plan:
+        r = attribute(name, insts, rng, node, train, test)
+        acc = r["correct"] / r["n"]
+        low, high = wilson(r["correct"], r["n"])
+        label, features = LABELS[name]
+        configs[name] = {
+            "label": label, "features": features, "n": r["n"], "correct": r["correct"], "accuracy": round(acc, 4),
+            "ci_low": round(low, 4), "ci_high": round(high, 4), "chance": round(chance, 4), "expect": expect, "criterion": criterion,
+            "verdict": judge(kind, acc, low, high, chance, criteria.NEAR_ONE), "inst_fields_seen": r["seen_fields"],
+        }
+    return {"generated_at": round(time.time(), 3), "fixed_at": criteria.FIXED_AT, "seed": seed, "institutions": n_inst,
+            "per_institution": test, "train_per_institution": train, "configs": configs, "later": list(criteria.LATER)}
+
+
+def markdown(data: dict) -> list[str]:
+    rows = []
+    for name, c in data["configs"].items():
+        rows.append([name, c["label"], c["n"], f"{c['accuracy']:.2f}", f"[{c['ci_low']:.2f}, {c['ci_high']:.2f}]", f"{c['chance']:.2f}",
+                     c["expect"], c["criterion"], report.JUDGE[c["verdict"]]])
+    return [
+        "# FR-TST-05 발표 전 축소판: AT01(H 대 O0, N = 2)과 AN01",
+        "",
+        f"> {report.BANNER}",
+        "",
+        "`python -m testkit.observation.experiment` 가 만든다. 판정 기준은 측정 전에 고정했다(criteria.md, "
+        f"고정일 {data['fixed_at']}, 시드 {data['seed']}). 기관 {data['institutions']}곳, 기관당 학습 {data['train_per_institution']}건·시험 {data['per_institution']}건.",
+        "요청은 실제 BHTTP·HPKE 캡슐 코드로 봉하고 노드 쪽에서 열어, 노드가 보는 것(출발 주소, 캡슐 안 식별 헤더, 중립 내용)으로만 귀속했다.",
+        "",
+        *report.table(["구성", "내용", "n", "a", "Wilson 95%", "1/N", "기대", "기준", "판정"], rows),
+        "",
+        "해석: O0 의 이점은 부록 9 조건 C1~C4 가 성립할 때만이다. AN01 처럼 캡슐 안에 기관 키를 넣으면(C3 위반) 귀속이 다시 1 에 가까워진다.",
+        "OHTTP 는 전송·인증 계층의 귀속과 연결을 끊는다(비연결·비귀속). 내용 자체가 기관을 드러내는 경우는 이 실험 범위 밖이다(중립 내용).",
+        "",
+        f"12/7 뒤: {', '.join(data['later'])}",
+    ]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", default=str(report.OUT_DIR))
+    a = ap.parse_args()
+    data = run()
+    jp, mp = report.write("fr_tst_05", data, markdown(data), Path(a.out))
+    for name, c in data["configs"].items():
+        print(f"{name:<5} a={c['accuracy']:.2f} [{c['ci_low']:.2f}, {c['ci_high']:.2f}] 1/N={c['chance']:.2f} → {report.JUDGE[c['verdict']]}")
+    print(f"썼다: {jp} {mp}")
+
+
+if __name__ == "__main__":
+    main()
