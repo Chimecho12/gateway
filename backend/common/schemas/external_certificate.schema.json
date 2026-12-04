@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:n2sf:gateway:external-certificate:1",
+  "title": "외부 노드용 최소 확인서 v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["xcert_version", "nonce", "issued_at", "expires_at", "dest_id", "grade_ceiling", "aggregate_grade", "body_digest", "sig"],
+  "properties": {
+    "xcert_version": {"const": "1"},
+    "nonce": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "issued_at": {"type": "integer"},
+    "expires_at": {"type": "integer"},
+    "dest_id": {"type": "string"},
+    "grade_ceiling": {"enum": ["O", "S", "C"]},
+    "aggregate_grade": {"enum": ["O", "S", "C"]},
+    "body_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "sig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key_id", "value"],
+      "properties": {"key_id": {"const": "BOUNDARY-01"}, "value": {"type": "string", "pattern": "^[A-Za-z0-9+/]{86}==$"}}
+    }
+  }
+}

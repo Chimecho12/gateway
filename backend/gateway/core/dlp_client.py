@@ -9,6 +9,7 @@ from typing import Protocol
 
 import httpx
 
+from backend.common import http as safe_http
 from backend.common.schema import errors as schema_errors
 
 JUDGE_PATH = "/v1/dlp/judge"
@@ -42,11 +43,13 @@ class DlpHttpClient:
 
     def judge(self, request: dict) -> dict:
         try:
-            r = self._client.post(self.base_url + JUDGE_PATH, json=request)
+            r = safe_http.request(self._client, "POST", self.base_url + JUDGE_PATH, json=request)
         except httpx.TimeoutException as exc:
             raise DlpUnavailable("timeout") from exc
         except httpx.HTTPError as exc:
             raise DlpUnavailable("unreachable") from exc
+        except safe_http.UnsafeResponse as exc:
+            raise DlpUnavailable("format") from exc
         if r.status_code != 200:
             raise DlpUnavailable("status")
         try:

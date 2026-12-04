@@ -15,6 +15,7 @@
   "roles": {
     "realm": [
       {"name": "n2sf-user", "description": "업무 단말 사용자. 게이트웨이 요청과 재개 요청 작성"},
+      {"name": "n2sf-experimenter", "description": "서명된 실험 정책에서 평문·OHTTP 단독 경로 선택"},
       {"name": "n2sf-admin", "description": "관리자. 목적지 정지·재개 승인(작성자와 다른 계정만, GOV-POL-01)"}
     ]
   },
@@ -68,7 +69,7 @@
     }
   ],
   "scopeMappings": [
-    {"client": "n2sf-terminal", "roles": ["n2sf-user", "n2sf-admin"]}
+    {"client": "n2sf-terminal", "roles": ["n2sf-user", "n2sf-admin", "n2sf-experimenter"]}
   ],
   "users": [
     {

@@ -94,8 +94,7 @@ def summarize(path: str, cuts: list[Cut], replies: list[dict]) -> dict:
         observed = f"릴레이 평문 보임 {relay_plain}/{len(relay)}건, 노드 기관 식별 필드 있음 {node_inst}/{len(node)}건(연결 계층 {len(conn)}종)"
     note = None
     if path == "ohttp" and node_inst:
-        note = ("현행 확인서(O1)가 캡슐 안에서 기관 서명 key_id·세션 연쇄 등을 노드에 보인다. 연결 계층(출발 주소·인증 헤더) 식별은 "
-                f"{'없음' if not conn else ', '.join(conn)}. 외부용 확인서(O2)로 해소할 항목이며 12/7 뒤.")
+        note = f"고정 기준이 집계한 노드 노출 필드: {', '.join(fields)}."
     if path == "plain":
         note = "경로 ①은 비교용 실험 정책(transport.mode = plain_allowed)에서만 나간다."
     return {
@@ -121,12 +120,19 @@ def _corpus_samples() -> list[tuple[str, str]]:
 
 
 def run(obs_dir: Path, live: str, n: int = criteria.O01_REQUESTS_PER_PATH, samples: int = criteria.O01PLUS_SAMPLES) -> tuple[dict, dict]:
+    try:
+        return _run(obs_dir, live, n, samples)
+    finally:
+        _policy("default", live)
+
+
+def _run(obs_dir: Path, live: str, n: int, samples: int) -> tuple[dict, dict]:
     obs = ObsFiles(obs_dir)
     _policy("default", live)
     _ready()
     o01: dict[str, tuple[list[Cut], list[dict]]] = {p: ([], []) for p in PATHS}
-    t = Terminal()
-    # 기본 정책(경로 ①③ 허용): O01 ①③, O01+ 표본 고르기(③)와 ① 노출
+    t = Terminal(experimenter=True)
+    _policy("plain_allowed", live)
     for path in ("plain", "ohttp"):
         for _ in range(n):
             obs.mark()
@@ -165,7 +171,6 @@ def run(obs_dir: Path, live: str, n: int = criteria.O01_REQUESTS_PER_PATH, sampl
             exposure["ohttp-only"].append(sum(1 for x in obs.take().relay if x["plaintext_visible"]))
     finally:
         _ctl("uncertified", "off")
-        _policy("default", live)
     now = round(time.time(), 3)
     o01_data = {"generated_at": now, "fixed_at": criteria.FIXED_AT, "requests_per_path": n,
                 "paths": [summarize(p, *o01[p]) for p in PATHS]}

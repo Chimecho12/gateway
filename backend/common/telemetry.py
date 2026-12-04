@@ -9,16 +9,23 @@ core·egress 가 같은 발행기를 쓴다. 받는 쪽은 경계 VM 내부의 p
 """
 from __future__ import annotations
 
+import hmac
+import json
 import queue
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 
 import httpx
 
+from .canonical import canonical_json, hmac_hex
 from .schema import errors as schema_errors
 
 EVENT_VERSION = "1"
+SOURCE_HEADER = "x-n2sf-event-source"
+SIGNATURE_HEADER = "x-n2sf-event-signature"
+EVENT_WINDOW = 60
+MAX_RECENT_SIGNATURES = 100_000
 DEFAULTS = {
     "request_ref": None,
     "terminal_ref": None,
@@ -36,9 +43,38 @@ DEFAULTS = {
 }
 
 
+class EventAuthenticator:
+    def __init__(self, keys: dict[str, bytes]) -> None:
+        self._keys = keys
+        self._seen: OrderedDict[str, float] = OrderedDict()
+
+    def verify(self, source: str, signature: str, raw: bytes) -> dict | None:
+        key = self._keys.get(source)
+        if key is None or not hmac.compare_digest(hmac_hex(key, raw).encode("ascii"), signature.encode("utf-8")):
+            return None
+        try:
+            event = json.loads(raw)
+        except (UnicodeError, ValueError):
+            return None
+        if schema_errors("telemetry_event", event) or event["source"] != source:
+            return None
+        if not abs(time.time() - event["ts"]) <= EVENT_WINDOW:
+            return None
+        now = time.monotonic()
+        while self._seen and next(iter(self._seen.values())) <= now:
+            self._seen.popitem(last=False)
+        if signature in self._seen or len(self._seen) >= MAX_RECENT_SIGNATURES:
+            return None
+        self._seen[signature] = now + 2 * EVENT_WINDOW
+        return event
+
+
 class TelemetryEmitter:
-    def __init__(self, url: str | None, source: str, *, timeout: float = 0.5, max_queue: int = 1000, keep: int = 500) -> None:
+    def __init__(self, url: str | None, source: str, *, key: bytes | None = None, timeout: float = 0.5, max_queue: int = 1000, keep: int = 500) -> None:
         self.url = (url or "").rstrip("/") or None
+        if self.url and (key is None or len(key) < 32):
+            raise ValueError("텔레메트리 발행 키가 필요하다")
+        self._key = key
         self.source = source
         self.timeout = timeout
         self.recent: deque[dict] = deque(maxlen=keep)
@@ -72,12 +108,17 @@ class TelemetryEmitter:
                 self._thread.start()
 
     def _run(self) -> None:
+        assert self._key is not None
         with httpx.Client(timeout=self.timeout) as client:
             while True:
                 event = self._queue.get()
                 try:
-                    client.post(f"{self.url}/v1/events", json=event)
-                except httpx.HTTPError:
+                    raw = canonical_json(event)
+                    headers = {"content-type": "application/json", "accept-encoding": "identity", SOURCE_HEADER: self.source,
+                               SIGNATURE_HEADER: hmac_hex(self._key, raw)}
+                    with client.stream("POST", f"{self.url}/v1/events", content=raw, headers=headers) as response:
+                        response.raise_for_status()
+                except (httpx.HTTPError, ValueError):
                     self.dropped += 1
 
     def stats(self) -> dict:

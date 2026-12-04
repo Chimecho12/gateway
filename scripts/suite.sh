@@ -5,6 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 MODE="${1:-docker}"
+PY="${PYTHON:-python3}"
 if [ "$MODE" = "docker" ]; then
   T="docker compose exec -T terminal"; R="docker compose exec -T relay"; N="docker compose exec -T node"
 else
@@ -13,13 +14,19 @@ else
 fi
 PASS=0; FAIL=0; ROWS=""
 row() { if [ "$2" -eq 0 ]; then PASS=$((PASS+1)); ROWS="$ROWS\n$1  일치"; else FAIL=$((FAIL+1)); ROWS="$ROWS\n$1  불일치"; fi; }
-scenario() { $T python3 -m lab.terminal.run "$1" >/dev/null 2>&1; row "$1" $?; }
+scenario() { local name="$1"; shift; $T "$PY" -m lab.terminal.run "$name" "$@" >/dev/null 2>&1; row "$name" $?; }
+policy() { "$PY" -m lab.tools.policy apply "$@" --live "${N2SF_POLICY_LIVE_DIR:-state/policy_live}"; }
 relay_mode() { $R python3 -m lab.tools.ctl relay mode "$1" >/dev/null; }
 node_mode() { $N python3 -m lab.tools.ctl node mode "$1" >/dev/null; }
 
 relay_mode normal; node_mode normal
-for s in A01 B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B11 B12 B13 C01 C02; do scenario "$s"; done
-relay_mode tamper_request;  scenario C03; scenario C06
+for s in A01 B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B11 B12 B13 C01; do scenario "$s"; done
+policy plain_allowed || exit 1
+trap 'policy default >/dev/null' EXIT
+scenario C02 --experimenter
+relay_mode tamper_request; scenario C03; scenario C06 --experimenter
+policy default || exit 1
+trap - EXIT
 relay_mode tamper_response; scenario C04
 relay_mode replay;          scenario C05
 relay_mode normal

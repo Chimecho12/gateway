@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:n2sf:gateway:internal-certificate:2",
-  "title": "내부 확인서(DR-SCH-03, cert_version 2)",
-  "description": "dlp-svc 가 PASS 를 낸 요청에만 core 가 발급하고 기관 확인서 키(Ed25519)로 서명한다. 서명 대상은 sig 를 뺀 객체의 JCS. 사용자 sub·단말 ID·요청 ID 는 기관 HMAC 참조값만 담는다. 경계 VM 저장소에 보관하고, 외부용 확인서(FR-CRT-03~06)가 들어오기 전까지 캡슐 안에도 넣는다.",
+  "$id": "urn:n2sf:gateway:internal-certificate:3",
+  "title": "내부 확인서(DR-SCH-03, cert_version 3)",
+  "description": "dlp-svc 가 PASS 를 낸 요청에만 core 가 발급하고 기관 확인서 키(Ed25519)로 서명한다. 서명 대상은 sig 를 뺀 객체의 JCS. 경계 VM 저장소에 보관하고 기관 내부 노드에 전달한다.",
   "type": "object",
   "additionalProperties": false,
   "required": ["cert_version", "request_ref", "user_ref", "terminal_ref", "nonce", "issued_at", "expires_at", "dest_id", "grade_ceiling", "aggregate_grade", "labels", "dlp", "device_posture_hash", "scope_version", "policy_version", "session", "template", "manifest_hash", "body_digest", "registry_snapshot", "catalog_hash", "sig"],
   "properties": {
-    "cert_version": {"const": "2"},
+    "cert_version": {"const": "3"},
     "request_ref": {"$ref": "#/$defs/hex64"},
     "user_ref": {"$ref": "#/$defs/hex64"},
     "terminal_ref": {"$ref": "#/$defs/hex64"},
@@ -22,25 +22,39 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["cid", "kind", "grade", "claimed", "basis_kind", "basis_hash"],
+        "required": ["cid", "kind", "grade", "claimed", "basis_kind", "basis_hash", "rule_ids"],
         "properties": {
           "cid": {"type": "string"},
           "kind": {"enum": ["slot", "document", "rag_chunk", "history", "free_text"]},
           "grade": {"$ref": "#/$defs/grade"},
           "claimed": {"$ref": "#/$defs/grade"},
           "basis_kind": {"enum": ["slot_type", "registry", "ledger", "author", "unresolved"]},
-          "basis_hash": {"$ref": "#/$defs/hex64"}
+          "basis_hash": {"$ref": "#/$defs/hex64"},
+          "rule_ids": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9-]{1,40}$"}}
         }
       }
     },
     "dlp": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["engine_id", "contract_version", "verdict", "findings_digest", "statement_digest"],
+      "required": ["engines", "contract_version", "verdict", "reason", "defaults_used", "findings_digest", "statement_digest"],
       "properties": {
-        "engine_id": {"type": "string"},
+        "engines": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["engine_id", "baseline", "fingerprint", "risk", "presidio"],
+          "properties": {
+            "engine_id": {"type": "string"},
+            "baseline": {"type": "string"},
+            "fingerprint": {"type": "string"},
+            "risk": {"type": "string"},
+            "presidio": {"type": "string"}
+          }
+        },
         "contract_version": {"type": "string"},
         "verdict": {"const": "PASS"},
+        "reason": {"const": "NONE"},
+        "defaults_used": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z_]+@[a-z_]+$"}},
         "findings_digest": {"$ref": "#/$defs/hex64"},
         "statement_digest": {"$ref": "#/$defs/hex64"}
       }

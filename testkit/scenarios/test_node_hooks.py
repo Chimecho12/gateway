@@ -41,7 +41,8 @@ def body(client, session: str) -> dict:
 
 
 def send(world, client, sender, session: str, transport: str | None = None):
-    return asyncio.run(world.pipeline.handle(body(client, session), sender, world.pipeline.meta(transport)))
+    meta = world.pipeline.experimental_meta(transport) if transport in ("plain", "ohttp-only") else world.pipeline.meta(transport)
+    return asyncio.run(world.pipeline.handle(body(client, session), sender, meta))
 
 
 @pytest.fixture()

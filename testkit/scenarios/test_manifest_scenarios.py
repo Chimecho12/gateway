@@ -46,7 +46,9 @@ def test_m01_all_o_components_pass(world, client):
     assert cert["aggregate_grade"] == "O"
     assert [c["basis_kind"] for c in cert["labels"]] == ["slot_type", "slot_type", "registry", "author"]
     # 권위 본문은 게이트웨이 재조립본이며, 노드 사전 확인을 통과한다
-    assert world.node_ext.check(cert, d.certificate.salt_hex, d.outbound_body).code == "N-OK"
+    assert world.node_ext.check(cert, d.certificate.salt_hex, d.outbound_body).code == "N-SIG"
+    xcert = world.pipeline.core.issuer.for_external_node(d.certificate)
+    assert world.node_ext.check(xcert, d.certificate.salt_hex, d.outbound_body).code == "N-OK"
 
 
 def test_m02_declared_o_with_registered_s_excerpt_is_upgraded_and_blocked(world, client):
@@ -231,26 +233,30 @@ def _passed(world, client):
 
 def test_n01_replay_rejected(world, client):
     d = _passed(world, client)
-    assert world.node_ext.check(d.certificate.cert, d.certificate.salt_hex, d.outbound_body).code == "N-OK"
-    assert world.node_ext.check(d.certificate.cert, d.certificate.salt_hex, d.outbound_body).code == "N-RPL"
+    cert = world.pipeline.core.issuer.for_external_node(d.certificate)
+    assert world.node_ext.check(cert, d.certificate.salt_hex, d.outbound_body).code == "N-OK"
+    assert world.node_ext.check(cert, d.certificate.salt_hex, d.outbound_body).code == "N-RPL"
 
 
 def test_n02_body_swapped_after_inspection_rejected(world, client):
     d = _passed(world, client)
     swapped = copy.deepcopy(d.outbound_body)
     swapped["messages"][-1]["content"] += "\n" + world.documents["D-2001"]
-    assert world.node_ext.check(d.certificate.cert, d.certificate.salt_hex, swapped).code == "N-DIG"
+    cert = world.pipeline.core.issuer.for_external_node(d.certificate)
+    assert world.node_ext.check(cert, d.certificate.salt_hex, swapped).code == "N-DIG"
 
 
 def test_n03_expired_certificate_rejected(world, client):
     d = _passed(world, client)
     world.clock[0] += 600
-    assert world.node_ext.check(d.certificate.cert, d.certificate.salt_hex, d.outbound_body).code == "N-EXP"
+    cert = world.pipeline.core.issuer.for_external_node(d.certificate)
+    assert world.node_ext.check(cert, d.certificate.salt_hex, d.outbound_body).code == "N-EXP"
 
 
 def test_n04_wrong_destination_rejected(world, client):
     d = world.pipeline.evaluate(summary_request(client, model="int-llm").document("D-1001").free_text("짧게.").build())
-    assert world.node_ext.check(d.certificate.cert, d.certificate.salt_hex, d.outbound_body).code == "N-DST"
+    cert = world.pipeline.core.issuer.for_external_node(d.certificate)
+    assert world.node_ext.check(cert, d.certificate.salt_hex, d.outbound_body).code == "N-DST"
 
 
 def test_n05_request_without_gateway_certificate_rejected(world, client):

@@ -9,8 +9,7 @@
   5 nonce 일치·미사용, 처리 시각이 확인서 시한 안  D-RPL
   6 response_digest 가 받은 응답과 같음        D-EVI(부록 6: 폐기된 D-RSP 는 D-EVI 로 대체)
 
-외부용 확인서(xcert)가 들어오면 SentContext.from_certificate 에 xcert 를 넘기면 된다.
-두 확인서 모두 nonce, issued_at, expires_at, dest_id, body_digest 를 같은 이름으로 가진다.
+SentContext 는 목적지에 실제로 보낸 확인서에서 결속 필드를 읽는다.
 """
 from __future__ import annotations
 
@@ -36,7 +35,7 @@ STEPS = {
 
 @dataclass(frozen=True)
 class SentContext:
-    """반입 판정이 대조할 '보낸 것'. 지금은 내부 확인서, 12/7 뒤에는 외부용 확인서(xcert)."""
+    """반입 판정이 대조할 노드 전달용 확인서의 결속 정보."""
 
     xcert_hash: str
     body_digest: str

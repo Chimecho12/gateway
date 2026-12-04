@@ -1,10 +1,9 @@
-"""내부 확인서(FR-CRT-01, DR-SCH-03, cert_version 2).
+"""내부 확인서(FR-CRT-01, DR-SCH-03, cert_version 3) 및 외부 노드용 최소 확인서.
 
 dlp-svc 가 PASS 를 낸 요청에만 발급하고 기관 확인서 키로 서명한다(서명 대상은 sig 를 뺀 객체의 JCS).
 사용자 sub·단말 ID·요청 ID 는 기관 HMAC 참조값만 담는다. 발급한 확인서는 경계 VM 저장소에 보관한다.
 
-외부용 확인서(FR-CRT-03~06, xcert)는 12/7 뒤에 들어온다. 그때까지는 이 내부 확인서를 캡슐 안에 넣고,
-반입 판정은 SentContext.from_certificate 로 '보낸 확인서'를 추상화해 대조한다(import_judge 참고).
+외부 노드에는 목적지·등급·시한·본문 결속만 담아 별도 경계 키로 서명한 확인서를 보낸다.
 """
 from __future__ import annotations
 
@@ -20,7 +19,8 @@ from backend.common.refs import InstitutionRefs
 from backend.common.schema import check as schema_check
 from backend.common.signing import SigningKey, sign_object
 
-CERT_VERSION = "2"
+CERT_VERSION = "3"
+EXTERNAL_FIELDS = ("nonce", "issued_at", "expires_at", "dest_id", "grade_ceiling", "aggregate_grade", "body_digest")
 
 
 @dataclass(frozen=True)
@@ -52,8 +52,9 @@ class CertificateInput:
 
 
 class CertificateIssuer:
-    def __init__(self, signing_key: SigningKey, refs: InstitutionRefs, ttl_seconds: int = 120, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, signing_key: SigningKey, refs: InstitutionRefs, *, boundary_key: SigningKey, ttl_seconds: int = 120, clock: Callable[[], float] = time.time) -> None:
         self._key = signing_key
+        self._boundary_key = boundary_key
         self._refs = refs
         self._ttl = ttl_seconds
         self._clock = clock
@@ -64,6 +65,11 @@ class CertificateIssuer:
 
     def salt_for(self, request_id: str) -> str:
         return self._refs.body_salt(request_id)
+
+    def for_external_node(self, issued: IssuedCertificate) -> dict:
+        cert = sign_object(self._boundary_key, {"xcert_version": "1", **{k: issued.cert[k] for k in EXTERNAL_FIELDS}})
+        schema_check("external_certificate", cert)
+        return cert
 
     def issue(self, ci: CertificateInput) -> IssuedCertificate:
         now = int(self._clock())

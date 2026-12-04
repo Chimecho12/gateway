@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 import jwt
 
 REQUIRED_CLAIMS = ["exp", "iat", "iss", "aud", "sub"]
+ADMIN_ROLE = "n2sf-admin"
+EXPERIMENTER_ROLE = "n2sf-experimenter"
 
 
 @dataclass(frozen=True)
@@ -67,7 +69,7 @@ class TokenVerifier:
             raise AuthError("invalid")
         return key
 
-    def verify(self, authorization: str | None) -> Principal:
+    def verify(self, authorization: str | None, *, required_roles: tuple[str, ...] | None = None) -> Principal:
         if not authorization or not authorization.startswith("Bearer "):
             raise AuthError("missing")
         token = authorization[len("Bearer ") :].strip()
@@ -89,7 +91,8 @@ class TokenVerifier:
         except (jwt.PyJWTError, ValueError, TypeError, KeyError) as exc:
             raise AuthError("invalid") from exc
         roles = self._roles(claims)
-        allowed = [r for r in roles if r in self.config.allowed_roles]
+        allowed_roles = self.config.allowed_roles if required_roles is None else required_roles
+        allowed = [r for r in roles if r in allowed_roles]
         if not allowed or not isinstance(claims.get("sub"), str):
             raise AuthError("role")
         return Principal(claims["sub"], allowed[0], tuple(roles))

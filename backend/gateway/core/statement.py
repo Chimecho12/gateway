@@ -11,7 +11,7 @@ from backend.common.grade import Grade
 
 from .labels.reader import Reading
 
-STATEMENT_VERSION = "2"
+STATEMENT_VERSION = "3"
 
 
 def build_statement(reading: Reading, dlp: dict) -> dict:
@@ -44,6 +44,7 @@ def build_statement(reading: Reading, dlp: dict) -> dict:
                 "basis_kind": out["basis_kind"],
                 "basis_hash": comp.basis_hash(out["basis_kind"]),
                 "flags": out["flags"],
+                "rule_ids": out["rule_ids"],
                 "evidence": findings_by_cid.get(comp.cid, []),
             }
         )

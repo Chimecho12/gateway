@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import os
 from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -30,15 +31,22 @@ from fastapi.responses import JSONResponse
 from backend.common.canonical import sha256_hex
 from backend.common.policy import load_bundle
 from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
+from backend.common.telemetry import SIGNATURE_HEADER, SOURCE_HEADER, EventAuthenticator
 from backend.common.webui import StaticUI
 from backend.pathmon.monitor import Pathmon
 from lab import config
+from lab.services.runtime import load_event_keys
 from lab.store import load_ring, read_json
 
 MAX_EVENT_BYTES = 16 * 1024
 app = FastAPI(title="pathmon")
 _parts: dict = {}
 ui = StaticUI(Path(os.environ["N2SF_UI_DIR"]) if os.environ.get("N2SF_UI_DIR") else None, ("pathctl",))
+
+
+@lru_cache(maxsize=1)
+def event_authenticator(state: Path) -> EventAuthenticator:
+    return EventAuthenticator(load_event_keys(state))
 
 
 def monitor() -> Pathmon:
@@ -62,13 +70,18 @@ async def healthz():
 
 @app.post("/v1/events")
 async def events(request: Request):
-    raw = await request.body()
-    if len(raw) > MAX_EVENT_BYTES:
-        return JSONResponse({"accepted": False}, status_code=413)
-    try:
-        event = await request.json()
-    except ValueError:
-        event = None
+    source = request.headers.get(SOURCE_HEADER, "")
+    signature = request.headers.get(SIGNATURE_HEADER, "")
+    if source not in ("core", "egress") or len(signature) != 64:
+        return JSONResponse({"accepted": False}, status_code=401)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_EVENT_BYTES:
+            return JSONResponse({"accepted": False}, status_code=413)
+        raw.extend(chunk)
+    event = event_authenticator(config.STATE_DIR).verify(source, signature, bytes(raw))
+    if event is None:
+        return JSONResponse({"accepted": False}, status_code=401)
     ok = monitor().ingest(event)
     return JSONResponse({"accepted": ok}, status_code=202 if ok else 400)
 

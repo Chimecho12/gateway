@@ -1,7 +1,7 @@
 # 시연 절차서(발표 4분)와 화면 띄우기
 
 관리 대시보드(관리망 전용, IF-UI-02)와 경로 관제 대시보드(IF-UI-03·04)로 판정 기록, 흐름도의 OHTTP 표시, 시험 관측, 처리 출처 위반 뒤 자동 정지와 승인 재개, 평문 격하 차단을 차례로 보인다.
-화면과 말은 주장 수위(NFR-POL-06)를 지킨다: OHTTP 는 기관 밖 구간에서 전송·인증 계층의 귀속과 연결을 끊는다(비연결·비귀속). 조건 C1~C4(부록 9)가 성립할 때만이다. 처리 검증은 게이트웨이(경로 ③)가 맡는다.
+OHTTP의 기관 밖 구간 비연결·비귀속에는 조건 C1~C4(부록 9)가 필요하다. 경로 ③은 게이트웨이가 노드 처리 증거를 검증하며 O01의 귀속 단절 기준은 미충족이다.
 
 ## 1. 로컬에서 전체 띄우기(Docker 없이)
 
@@ -55,12 +55,12 @@ export N2SF_STATE="$PWD/state/terminal" N2SF_CORE_URL=http://127.0.0.1:8080 N2SF
 | 2:30 | 목적지 자동 정지 | 위험·통제 탭. 이어서 `python -m lab.terminal.run A01` | PC02 발화, 자동 동작 "목적지 정지(PC02)", 흐름도 외부 노드 "목적지 정지". 다음 요청은 BLOCK B-APV |
 | 2:50 | 승인 재개 | 위험·통제 → "ext-ai 재개 요청 작성"(관리자 A) → 같은 토큰으로 "승인" → "토큰 바꾸기"로 관리자 B → "승인" | 같은 계정 승인은 GOV-POL-01 거부, 다른 관리자 승인 뒤 정책 서명 키로 재개, 정책 변경 이력에 정지·재개 요청·승인. 화면 조작이 막히면 `python -m lab.terminal.attack resume ext-ai` 가 같은 순서를 명령으로 한다 |
 | 3:30 | 평문 격하 B-PTH | `python -m lab.tools.policy apply ohttp_required --live state/policy_live` → `python -m lab.terminal.attack pc01`(평문 경로로 정상 요청 1건) | BLOCK B-PTH, 위험·통제 PC01 발화(정책 판 …-ohttp-req), 판정 기록의 policy_version 이 같은 판 |
-| 4:00 | 정리 | `python -m lab.tools.policy apply default --live state/policy_live` | 실험 정책 배너가 기본 판(평문 허용 비교 설정)으로 돌아감 |
+| 4:00 | 정리 | `python -m lab.tools.policy apply default --live state/policy_live` | 기본 판에서 외부 송신에 OHTTP 필수 |
 
 말할 것(주장 수위)
 
-- 흐름도: "DLP 를 통과한 모든 요청에 OHTTP 를 적용한다. 보호 구간은 경계 VM egress 부터 AI 쪽 OHTTP 게이트웨이까지의 기관 밖 구간이다. 기관 안은 mTLS 와 N2SF 통제가 맡는다."
-- 시험 관측: "OHTTP 는 전송·인증 계층의 귀속과 연결을 끊는다. 캡슐 안에 기관 키를 넣으면(AN01) 그 이점이 사라진다. 현행 확인서(경로 ③)는 노드에게 기관 서명 정보를 보이므로, 외부용 확인서(O2)는 12/7 뒤 과제다."
+- 기본 정책은 외부 송신에 OHTTP를 요구한다. C02·C06을 단독 실행할 때는 `python -m lab.tools.policy apply plain_allowed` 뒤 실행기에 `--experimenter`를 주고 기본 판으로 복귀한다. Keycloak 사용 시에는 `n2sf-user`와 `n2sf-experimenter`가 함께 있는 토큰을 사용한다.
+- 시험 관측에서 경로 ③의 O01 기준 미충족을 함께 보인다. 외부 노드에는 경계 키 ID와 결속 헤더가 보인다. 사용자·단말 참조값, 세션 연쇄와 기관별 정책·등록부 값은 내부 확인서에 보관한다.
 - 자동 정지와 재개: "자동 동작은 닫는 쪽만 한다. 여는 쪽은 다른 관리자 승인과 정책 서명 키 서명을 거친다."
 - 근거를 넘는 표현은 쓰지 않는다(목록은 `frontend/shared/claims.ts` 의 BANNED_PHRASES).
 

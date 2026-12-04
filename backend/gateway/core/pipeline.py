@@ -26,6 +26,7 @@ from backend.common.binding import bytes_bucket, grade_of
 from backend.common.canonical import canonical_json, hash_obj, hash_text
 from backend.common.codes import action_of, controls_for, map_dlp
 from backend.common.grade import Grade
+from backend.common.oidc import EXPERIMENTER_ROLE
 from backend.common.policy import Destination
 from backend.common.refs import InstitutionRefs
 from backend.common.signing import KeyRing
@@ -51,6 +52,7 @@ PATH_MODES = ("plain", "ohttp-only", "ohttp")  # ① 평문 중계, ② OHTTP �
 DEFAULT_PATH = "ohttp"
 MAX_RESPONSE_CHARS = 20000
 DLP_CONTRACT = "1.1"
+RECORD_VERSION = "2"
 
 
 @dataclass
@@ -299,7 +301,9 @@ class GatewayPipeline:
         common["key_pin"] = policy.key_pin(dest.dest_id) if dest.via_ohttp else None
         if not dest.via_ohttp:
             common["path_mode"] = "internal"
-        elif path_mode == "plain" and policy.transport.get("mode") == "ohttp_required":
+        elif path_mode != DEFAULT_PATH and EXPERIMENTER_ROLE not in principal.roles:
+            return self._stop(run, ctx, "block", codes + ["B-PTH"], "실험자 역할 필요", **common)
+        elif path_mode == "plain" and policy.transport.get("mode") != "plain_allowed":
             return self._stop(run, ctx, "block", codes + ["B-PTH"], "정책이 OHTTP 를 요구하는데 경로 ①", **common)
         elif path_mode == "ohttp-only":
             if not policy.ohttp_only_allowed:
@@ -317,13 +321,15 @@ class GatewayPipeline:
                 destination=dest,
                 aggregate_grade=aggregate,
                 labels=[
-                    {"cid": c["cid"], "kind": c["kind"], "grade": c["grade"], "claimed": c["claimed"], "basis_kind": c["basis_kind"], "basis_hash": c["basis_hash"]}
+                    {k: c[k] for k in ("cid", "kind", "grade", "claimed", "basis_kind", "basis_hash", "rule_ids")}
                     for c in statement["components"]
                 ],
                 dlp={
-                    "engine_id": dlp["engines"]["engine_id"],
+                    "engines": dlp["engines"],
                     "contract_version": dlp["contract_version"],
                     "verdict": "PASS",
+                    "reason": dlp["reason"],
+                    "defaults_used": dlp["defaults_used"],
                     "findings_digest": dlp["findings_digest"],
                     "statement_digest": statement_digest(statement),
                 },
@@ -346,13 +352,14 @@ class GatewayPipeline:
         audit["cert_hash"] = issued.cert_hash
         # 평문 경로는 실험 정책(transport.mode = plain_allowed)으로만 열리며, 그 사실을 판정 기록 단계 메모에 남긴다(FR-ENC-10).
         run.done("pass", note="실험 정책 plain_allowed: 경로 ① 평문 중계 허용" if path_mode == "plain" else None)
-        return Decision("PASS", codes + ["PASS"], outbound_body=outbound, certificate=issued, stages=run.fill(), ctx=ctx, **common)
+        return Decision("PASS", codes + ["PASS"], outbound_body=outbound, certificate=issued, stages=run.fill(), ctx=ctx,
+                        experimental=dest.via_ohttp and path_mode == "plain", **common)
 
     @staticmethod
     def _audit_dlp(audit: dict, dlp: dict, statement: dict) -> None:
         audit["aggregate_grade"] = dlp["aggregate_grade"]
         audit["components"] = [
-            {"cid": c["cid"], "kind": c["kind"], "grade": c["grade"], "basis_kind": c["basis_kind"], "basis_hash": c["basis_hash"]} for c in statement["components"]
+            {k: c[k] for k in ("cid", "kind", "grade", "basis_kind", "basis_hash", "rule_ids")} for c in statement["components"]
         ]
         audit["label_mismatches"] = [c["cid"] for c in dlp["components"] if "LABEL_BELOW" in c["flags"]]
         audit["upgrades"] = dlp["upgrades"]
@@ -365,6 +372,7 @@ class GatewayPipeline:
         }
         audit["dlp"] = {
             "verdict": dlp["verdict"],
+            "reason": dlp["reason"],
             "reasons": dlp["reasons"],
             "findings_digest": dlp["findings_digest"],
             "engines": dlp["engines"],
@@ -391,7 +399,10 @@ class GatewayPipeline:
                 issued = decision.certificate
                 # 6 송신
                 t = time.perf_counter()
-                envelope = {"certificate": issued.cert if issued else None, "salt": issued.salt_hex if issued else None, "body": decision.outbound_body}
+                sent_cert = None
+                if issued is not None:
+                    sent_cert = self.issuer.for_external_node(issued) if dest.via_ohttp else issued.cert
+                envelope = {"certificate": sent_cert, "salt": issued.salt_hex if issued else None, "body": decision.outbound_body}
                 if decision.ctx is not None and decision.ctx.request_ref:
                     envelope["request_ref"] = decision.ctx.request_ref  # egress 텔레메트리의 요청 상관(기관 HMAC 참조값, 바깥으로 나가지 않음)
                 result = await sender(dest, envelope, decision.path_mode or DEFAULT_PATH)
@@ -407,10 +418,10 @@ class GatewayPipeline:
                 # 7 반입 판정
                 if ok:
                     stage = "import"
-                    if decision.experimental or issued is None:
+                    if sent_cert is None:
                         stages.append(StageResult("import", "skipped", [], 0.0, "실험 정책: 처리 증거 대조 끔"))
                     else:
-                        import_result = self.importer.judge(SentContext.from_certificate(issued.cert), dest, payload)
+                        import_result = self.importer.judge(SentContext.from_certificate(sent_cert), dest, payload)
                         evidence_hash = import_result.evidence_hash
                         decision.audit["import"] = import_result.record()
                         if not import_result.ok:
@@ -459,7 +470,7 @@ class GatewayPipeline:
         ctx = decision.ctx
         detail_keys = ("manifest_hash", "session_floor", "components", "label_mismatches", "upgrades", "unresolved", "coverage", "evidence", "dlp", "import", "error", "reason")
         return {
-            "record_version": "1",
+            "record_version": RECORD_VERSION,
             "ts": round(time.time(), 3),
             "request_ref": ctx.request_ref,
             "user_ref": ctx.user_ref,

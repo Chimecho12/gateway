@@ -12,19 +12,22 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import secrets
 import time
 from pathlib import Path
 
 import httpx
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from backend.common import http as safe_http
+from backend.common.canonical import canonical_json, hmac_hex
 from backend.common.observation import BANNER, ObservationLog, inst_fields, read_records, record
 from backend.common.policy import append_status, effective_status, finalize_source, load_bundle, read_status, sign_bundle
 from backend.common.policy_live import BundleWatcher
 from backend.common.signing import KeyRing, SigningKey
-from backend.common.telemetry import TelemetryEmitter
+from backend.common.telemetry import SIGNATURE_HEADER, SOURCE_HEADER, EventAuthenticator, TelemetryEmitter
 from backend.control.approvals import Actor, ApprovalBook, ApprovalError, actor_ref
 from backend.control.observations import ObservationStore, clean
 from backend.gateway.egress.guard import CompositeGuard, IdentityHygieneCheck, KeyPinCheck, PlaintextDowngradeCheck, from_env, guarded_check
@@ -102,6 +105,30 @@ def test_gd04_egress_does_not_send_when_guard_blocks(monkeypatch):
     assert result["transport_code"] == "B-PTH" and result["resp_kind"] == "none" and called == []
 
 
+def test_egress_rejects_internal_certificate_and_unsigned_experiment(monkeypatch):
+    from lab.services import egress_app
+
+    w = build_world(ohttp_only=True)
+    manifest = ManifestClient(w.catalog, w.documents, w.user_keys["user-001"])
+    body = manifest.request("TPL-FREE-01", "sess-reject-0001").free_text("안녕하세요").build()
+    issued = w.pipeline.evaluate(body)
+    assert issued.certificate is not None
+    bundle = w.policy.current()
+    monkeypatch.setattr(egress_app, "RELAY_ID", "relay-test-1")
+    monkeypatch.setattr(egress_app, "_parts", {"key_config_sha256": TEST_KEY_CONFIG_SHA256, "core_key": secrets.token_bytes(32),
+                                               "boundary_ring": w.boundary_ring, "watch": BundleWatcher(None, KeyRing(), bundle)})
+    called = []
+    monkeypatch.setattr(egress_app.safe_http, "arequest", lambda *a, **k: called.append(a))
+    env = {"certificate": issued.certificate.cert, "salt": issued.certificate.salt_hex,
+           "body": issued.outbound_body, "transport": "plain", "dest_id": "ext-ai"}
+    with TestClient(egress_app.app) as client:
+        denied = client.post("/send", json={"body": issued.outbound_body, "transport": "ohttp-only", "dest_id": "ext-ai"})
+        assert denied.json()["transport_code"] == "B-PTH"
+    denied = asyncio.run(egress_app._send(egress_app.Envelope(**env), bundle))
+    assert denied["transport_code"] == "B-IDN"
+    assert called == []
+
+
 # PM pathmon --------------------------------------------------------------------
 
 
@@ -127,6 +154,36 @@ def test_pm01_invalid_events_are_rejected_and_rules_listed(mon_world):
     rules = {r["rule_id"]: r for r in mon.rules.rules_view()}
     assert list(rules) == [f"PC0{i}" for i in range(1, 10)] and len(RULES) == 9
     assert rules["PC01"]["state"] == "idle" and rules["PC03"]["state"] == "not_implemented"
+
+
+def test_pathmon_requires_fresh_source_bound_event_for_suspension(mon_world, monkeypatch):
+    from lab.services import pathmon_app
+
+    w, mon, _ = mon_world
+    keys = {source: secrets.token_bytes(32) for source in ("core", "egress")}
+    authenticator = EventAuthenticator(keys)
+    monkeypatch.setattr(pathmon_app, "_parts", {"mon": mon})
+    monkeypatch.setattr(pathmon_app, "event_authenticator", lambda state: authenticator)
+    event = _event(policy_version=w.policy.current().policy_version)
+    raw = canonical_json(event)
+
+    def headers(source: str, raw: bytes, signer: str | None = None):
+        return {SOURCE_HEADER: source, SIGNATURE_HEADER: hmac_hex(keys[signer or source], raw)}
+
+    with TestClient(pathmon_app.app) as client:
+        assert client.post("/v1/events", content=raw).status_code == 401
+        assert client.post("/v1/events", content=raw, headers=headers("core", raw, signer="egress")).status_code == 401
+        assert client.post("/v1/events", content=raw, headers=headers("egress", raw)).status_code == 401
+        stale = canonical_json({**event, "ts": time.time() - 120})
+        assert client.post("/v1/events", content=stale, headers=headers("core", stale)).status_code == 401
+        wrong_stage_source = canonical_json({**event, "source": "egress"})
+        assert client.post("/v1/events", content=wrong_stage_source, headers=headers("egress", wrong_stage_source)).status_code == 202
+        assert mon.rules.dest_status()["ext-ai"] == "active"
+        assert not mon.rules.actions
+        assert client.post("/v1/events", content=raw, headers=headers("core", raw)).status_code == 202
+        assert mon.rules.dest_status()["ext-ai"] == "suspended"
+        assert client.post("/v1/events", content=raw, headers=headers("core", raw)).status_code == 401
+        assert len(mon.rules.actions) == 1
 
 
 def test_pm02_pc01_b_pth_event_records_rule_hit_with_policy_version(mon_world):

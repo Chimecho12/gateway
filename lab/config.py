@@ -43,3 +43,4 @@ EXT_MODEL, INT_MODEL = "ext-ai", "int-ai"
 EXT_DEST, INT_DEST = "ext-ai", "int-ai"
 EXT_NODE_KEY_ID, INT_NODE_KEY_ID = "NODE-EXT-01", "NODE-INT-01"
 OHTTP_KEY_ID = 1
+EGRESS_SIGNATURE_HEADER = "x-n2sf-envelope-signature"

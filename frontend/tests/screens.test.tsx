@@ -6,6 +6,7 @@ import { otherCodes } from "../admin/src/pages/VerdictDetail";
 import { App } from "../pathctl/src/App";
 import { buildFlow } from "../pathctl/src/pages/FlowPage";
 import { mergeHistory } from "../pathctl/src/pages/RiskPage";
+import { stageEvidence } from "../shared/components/VerdictEvidence";
 import type { ActionsView, ApprovalsView, FlowView, OhttpView, VerdictRecord } from "../shared/types/api";
 import { FIXTURES, login, mockFetch } from "./helpers";
 
@@ -67,6 +68,21 @@ describe("위험·통제", () => {
 });
 
 describe("관리 대시보드", () => {
+  it("판정 기록 v2는 구성요소 행에 해당 규칙 ID를 표시한다", () => {
+    const previous = FIXTURES.verdict as unknown as VerdictRecord;
+    const record: VerdictRecord = {
+      ...previous,
+      record_version: "2",
+      detail: {
+        ...previous.detail,
+        components: [{ cid: "c1", kind: "free_text", grade: "S", basis_kind: "author", basis_hash: "0".repeat(64), rule_ids: ["LAW-RRN"] }],
+      },
+    };
+    render(<>{stageEvidence(record, "dlp")}</>);
+    const row = screen.getByRole("row", { name: /c1 free_text/ });
+    expect(within(row).getByText("LAW-RRN")).toBeTruthy();
+  });
+
   it("정책 화면은 목적지 상한·승인 노드 키·모델 해시·상태를 읽기로 보인다", async () => {
     login();
     mockFetch();

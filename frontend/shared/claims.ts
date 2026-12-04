@@ -2,10 +2,10 @@
 // tests/generated.test.ts 가 화면 소스에서 BANNED_PHRASES 를 찾고, testkit/scenarios/test_frontend.py(UI07)가 문서에서 찾는다(이 파일은 제외).
 
 export const CLAIMS = {
-  ohttpScope: "DLP 를 통과한 모든 요청에 OHTTP 를 적용한다. 보호 구간은 경계 VM egress 부터 AI 쪽 OHTTP 게이트웨이까지의 기관 밖 구간이다.",
-  ohttpEffect: "OHTTP 는 전송·인증 계층의 귀속과 연결을 끊는다(비연결·비귀속). 조건 C1~C4(부록 9)가 모두 성립할 때만 그렇다.",
+  ohttpScope: "기본 정책은 외부 AI 송신에 OHTTP 를 요구한다. 평문·OHTTP 단독 경로는 서명된 실험 정책과 실험자 역할을 요구한다.",
+  ohttpEffect: "OHTTP의 비연결·비귀속에는 조건 C1~C4(부록 9)가 필요하다. 경로 ③의 O01 기준은 미충족이다. 노드는 최소 확인서의 경계 서명 키 ID와 결속 헤더를 본다.",
   ohttpEnd: "OHTTP 보호는 AI 쪽 OHTTP 게이트웨이가 캡슐을 여는 곳에서 끝난다. 그 뒤 노드 처리는 확인서·처리 증거 대조(경로 ③)로만 확인한다.",
-  inside: "기관 안(업무망·경계 VM 내부)은 mTLS 와 N2SF 통제가 맡는다.",
+  inside: "실습의 기관 내부 구간에는 N2SF 통제를 적용한다. mTLS는 발표 이후 적용 항목이다.",
   controlScope: "관제가 통제하는 것은 기관 쪽 송신 정책과 키·릴레이 선택뿐이다. 릴레이와 노드는 기관이 통제하지 않는다.",
   mapping: "통제 ID 는 원문 확인된 IF-2, IF-14, N2SF-ORG1-1, N2SF-ORG1-2 외에는 '부록 1 확인 필요'로 표시한다.",
   noRaw: "이 화면에는 원문과 사용자·단말 식별자 원값이 없다. 참조값은 기관 키 HMAC 이다.",

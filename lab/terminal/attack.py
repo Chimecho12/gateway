@@ -21,6 +21,8 @@ from pathlib import Path
 
 import httpx
 
+from backend.common.oidc import EXPERIMENTER_ROLE
+
 from lab import config
 from lab.terminal.client import Reply, Terminal
 from lab.terminal.scenarios import _summary
@@ -71,13 +73,14 @@ def _issuer_state() -> Path:
     return Path(config.ISSUER_STATE) if config.ISSUER_STATE else config.STATE_DIR.parent / "issuer"
 
 
-def _token(sub: str, role: str) -> str:
-    return issuer.mint(issuer.load_private(_issuer_state()), sub, [role])
+def _token(sub: str, *roles: str) -> str:
+    return issuer.mint(issuer.load_private(_issuer_state()), sub, roles)
 
 
 def _send(body: dict, path: str) -> tuple[Reply, str | None, str | None]:
     """(판정, request_ref, policy_version). request_ref 는 기관 HMAC 참조값이다."""
-    headers = {"x-n2sf-transport": path, "x-n2sf-terminal-id": config.TERMINAL_ID, "authorization": f"Bearer {_token('user-001', 'n2sf-user')}"}
+    roles = ("n2sf-user",) if path == "ohttp" else ("n2sf-user", EXPERIMENTER_ROLE)
+    headers = {"x-n2sf-transport": path, "x-n2sf-terminal-id": config.TERMINAL_ID, "authorization": f"Bearer {_token('user-001', *roles)}"}
     r = httpx.post(f"{config.CORE_URL}/v1/chat/completions", headers=headers, json=body, timeout=config.HTTP_TIMEOUT)
     data = r.json()
     n = data.get("n2sf", {})

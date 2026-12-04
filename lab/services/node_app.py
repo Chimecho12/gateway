@@ -38,7 +38,8 @@ def parts() -> dict:
         role_ext = config.NODE_ROLE == "ext"
         key = load_signing_key(config.STATE_DIR / "evidence_signing.json")
         dest_id = config.EXT_DEST if role_ext else config.INT_DEST
-        precheck = NodePrecheck(dest_id, Grade.O if role_ext else Grade.S, load_ring(config.STATE_DIR / "inst_cert_ring.json"))
+        ring_file = "boundary_ring.json" if role_ext else "inst_cert_ring.json"
+        precheck = NodePrecheck(dest_id, Grade.O if role_ext else Grade.S, load_ring(config.STATE_DIR / ring_file))
         _parts["dest_id"] = dest_id
         _parts["runtime"] = NodeRuntime(key=key, precheck=precheck, engine=model.primary(), swap_engine=model.swapped,
                                         accept_uncertified=config.NODE_ACCEPT_UNCERTIFIED)

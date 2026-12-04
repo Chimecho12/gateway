@@ -14,6 +14,7 @@ from pathlib import Path
 from backend.catalog.store import CatalogStore
 from backend.common.canonical import derive_key, sha256_hex
 from backend.common.grade import Grade
+from backend.common.oidc import EXPERIMENTER_ROLE
 from backend.common.policy import PolicyBundle, load_bundle, sign_bundle
 from backend.common.refs import InstitutionRefs
 from backend.common.signing import KeyRing, SigningKey, sign_object
@@ -112,6 +113,9 @@ class TestPipeline:
     def meta(self, transport: str | None = None, **token_kw) -> RequestMeta:
         return RequestMeta(authorization=f"Bearer {self._token(**token_kw)}", terminal_id=TEST_TERMINAL_ID, transport=transport)
 
+    def experimental_meta(self, transport: str) -> RequestMeta:
+        return self.meta(transport, roles=("n2sf-user", EXPERIMENTER_ROLE))
+
     def evaluate(self, body: dict | bytes, meta: RequestMeta | None = None) -> Decision:
         return self.core.evaluate(body, meta or self.meta())
 
@@ -146,6 +150,7 @@ class World:
     refs: InstitutionRefs | None = None
     store: VerdictStore | None = None
     node_int: NodePrecheck | None = None
+    boundary_ring: KeyRing | None = None
 
     def token(self, sub: str = "user-001", roles: tuple[str, ...] = ("n2sf-user",), ttl: int = 300, **kw) -> str:
         return test_issuer.mint(self.issuer_jwk, sub, roles, ttl=ttl, **kw)
@@ -222,6 +227,7 @@ def build_world(
     classifier = SigningKey.generate("CLS-001")
     baseline_admin = SigningKey.generate("GEB-ADMIN-01")
     inst_cert = SigningKey.generate("INST-CERT-01")
+    boundary = SigningKey.generate("BOUNDARY-01")
     policy_key = SigningKey.generate("POL-ADMIN-01")
     node_keys = {kid: SigningKey.generate(kid) for kid in ("NODE-EXT-01", "NODE-INT-01")}
     users = {uid: SigningKey.generate(uid) for uid in ("user-001", "user-002")}
@@ -274,7 +280,7 @@ def build_world(
         user_keys=user_ring,
         policy=policy,
         dlp=dlp or InProcessDlpClient(judge.judge),
-        issuer=CertificateIssuer(inst_cert, refs, ttl_seconds=120, clock=now),
+        issuer=CertificateIssuer(inst_cert, refs, boundary_key=boundary, ttl_seconds=120, clock=now),
         refs=refs,
         verifier=verifier,
         importer=ImportJudge(KeyRing([k.verify_key() for k in node_keys.values()]), NonceLedger(now), now),
@@ -282,12 +288,14 @@ def build_world(
         store=store,
     )
     gateway_ring = KeyRing([inst_cert.verify_key()])
+    boundary_ring = KeyRing([boundary.verify_key()])
     world = World(
         catalog, registry, index, baseline, baseline_doc, sessions, ledger, policy, None,  # type: ignore[arg-type]
         gateway_ring, baseline_ring, users, contents,
-        NodePrecheck("ext-ai", Grade.O, gateway_ring, clock=now), clock,
+        NodePrecheck("ext-ai", Grade.O, boundary_ring, clock=now), clock,
         dlp=judge, node_keys=node_keys, policy_key=policy_key, issuer_jwk=issuer_jwk, refs=refs, store=store,
         node_int=NodePrecheck("int-ai", Grade.S, gateway_ring, clock=now),
+        boundary_ring=boundary_ring,
     )
     world.pipeline = TestPipeline(core, world.token)
     return world

@@ -71,7 +71,8 @@ def test_ox04_o01_summary_verdicts():
     two = live.summarize("ohttp-only", [live.Cut([_rec("relay", "ohttp", False, [])], [_rec("node", "ohttp", True, [])])], ok)
     assert two["verdict"] == "met"
     three = live.summarize("ohttp", [live.Cut([_rec("relay", "ohttp", False, [])], [_rec("node", "ohttp", True, ["certificate.sig.key_id"])])], ok)
-    assert three["verdict"] == "not_met" and three["node"]["connection_fields"] == [] and "O2" in three["note"]
+    assert three["verdict"] == "not_met" and three["node"]["connection_fields"] == []
+    assert "certificate.sig.key_id" in three["note"]
     leak = live.summarize("ohttp", [live.Cut([_rec("relay", "ohttp", True, [])], [])], ok)
     assert leak["verdict"] == "not_met"
     none = live.summarize("ohttp-only", [live.Cut([], [])], [{"action": "BLOCK", "codes": ["B-APV"]}])

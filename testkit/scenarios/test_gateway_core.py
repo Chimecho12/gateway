@@ -51,7 +51,8 @@ def stage_map(stages) -> dict[str, str]:
 
 
 def run(w, body, node, transport=None, meta=None):
-    return asyncio.run(w.pipeline.handle(body, node, meta or w.pipeline.meta(transport)))
+    default_meta = w.pipeline.experimental_meta(transport) if transport in ("plain", "ohttp-only") else w.pipeline.meta(transport)
+    return asyncio.run(w.pipeline.handle(body, node, meta or default_meta))
 
 
 def _b64url(obj: dict) -> str:
@@ -196,6 +197,7 @@ def test_pt01_plain_path_keeps_certificate_and_import_judgement(world, client):
     out = run(world, ok_body(client), node, "plain")
     assert out.action == "PASS" and out.content == RESPONSE_TEXT
     assert out.record["path_mode"] == "plain" and out.record["cert_hash"] and out.record["evidence_hash"]
+    assert out.record["experimental"] is True and out.import_result.ok
     assert node.calls == [{"dest_id": "ext-ai", "path_mode": "plain", "certified": True}]
 
 
@@ -239,6 +241,15 @@ def test_pt02b_plain_path_under_ohttp_required_policy_is_b_pth(world, client):
 def test_pt04_unknown_transport_header_is_b_sch(world, client):
     d = world.pipeline.evaluate(ok_body(client), world.pipeline.meta("quic"))
     assert d.codes == ["B-SCH"]
+
+
+@pytest.mark.parametrize("path", ["plain", "ohttp-only"])
+def test_experiment_policy_does_not_authorize_an_ordinary_user(path):
+    w = build_world(ohttp_only=True)
+    node = FakeNode(w)
+    out = run(w, ok_body(client_for(w)), node, meta=w.pipeline.meta(path))
+    assert out.action == "BLOCK" and "B-PTH" in out.codes
+    assert node.calls == [] and out.decision.certificate is None
 
 
 def test_pt05_internal_destination_records_internal_path(world, client):

@@ -60,7 +60,7 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     classifier = SigningKey.generate("CLS-001")
     baseline_admin = SigningKey.generate("GEB-ADMIN-01")
     inst_cert = SigningKey.generate("INST-CERT-01")  # 기관 확인서 키
-    boundary = SigningKey.generate("BOUNDARY-01")  # 공용 경계 키(외부용 확인서, 12/7 뒤. 자리만)
+    boundary = SigningKey.generate("BOUNDARY-01")  # 외부 노드용 최소 확인서 키
     policy_admin = SigningKey.generate("POL-ADMIN-01")  # 정책 서명 키
     node_ext = SigningKey.generate(config.EXT_NODE_KEY_ID)  # 노드 증거 키
     node_int = SigningKey.generate(config.INT_NODE_KEY_ID)
@@ -104,7 +104,7 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
         (core / "documents").mkdir(parents=True, exist_ok=True)
         (core / "documents" / f"{doc_id}.txt").write_text(d["content"], encoding="utf-8")
     write_json(core / "keys" / "inst_cert_signing.json", inst_cert.to_record())
-    write_json(core / "keys" / "boundary_signing.json", {**boundary.to_record(), "note": "공용 경계 키 자리(외부용 확인서, 12/7 뒤). 지금은 쓰지 않는다."})
+    write_json(core / "keys" / "boundary_signing.json", boundary.to_record())
     write_json(core / "keys" / "hmac_key.json", {"key": b64(hmac_master)})
     write_json(core / "rings" / "catalog_admin.json", [catalog_admin.verify_key().to_record()])
     write_json(core / "rings" / "classifier.json", [classifier.verify_key().to_record()])
@@ -125,10 +125,14 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     write_json(egress / "ohttp_key_config.json", {"key_config": b64(ohttp_config)})
     write_json(egress / "policy" / "policy_bundle.json", bundle)
     write_json(egress / "rings" / "policy.json", [policy_admin.verify_key().to_record()])
+    write_json(egress / "rings" / "boundary.json", [boundary.verify_key().to_record()])
+    egress_key = {"key": b64(os.urandom(32))}
+    for service in (core, egress):
+        write_json(service / "keys" / "core_to_egress.json", egress_key)
 
     write_json(out / "node" / "ohttp_private.json", {"key_id": config.OHTTP_KEY_ID, "private": b64(ohttp_sk)})
     write_json(out / "node" / "evidence_signing.json", node_ext.to_record())
-    write_json(out / "node" / "inst_cert_ring.json", [inst_cert.verify_key().to_record()])
+    write_json(out / "node" / "boundary_ring.json", [boundary.verify_key().to_record()])
     write_json(out / "node_int" / "evidence_signing.json", node_int.to_record())
     write_json(out / "node_int" / "inst_cert_ring.json", [inst_cert.verify_key().to_record()])
 
@@ -140,7 +144,11 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     for doc_id, d in docs.items():
         (term / "documents").mkdir(parents=True, exist_ok=True)
         (term / "documents" / f"{doc_id}.txt").write_text(d["content"], encoding="utf-8")
-    pathmon = out / "pathmon"  # 경계 VM 내부 관제(8086): 정책 묶음·검증 공개키·OHTTP 공개 키 설정만
+    pathmon = out / "pathmon"
+    telemetry_keys = {source: b64(os.urandom(32)) for source in ("core", "egress")}
+    for service, key in telemetry_keys.items():
+        write_json(out / service / "keys" / "telemetry.json", {service: key})
+    write_json(pathmon / "keys" / "telemetry.json", telemetry_keys)
     write_json(pathmon / "policy" / "policy_bundle.json", bundle)
     write_json(pathmon / "rings" / "policy.json", [policy_admin.verify_key().to_record()])
     write_json(pathmon / "ohttp_key_config.json", {"key_id": config.OHTTP_KEY_ID, "key_config": b64(ohttp_config)})

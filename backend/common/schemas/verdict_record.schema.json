@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:n2sf:gateway:verdict-record:1",
-  "title": "판정 기록 v1(FR-LOG-03~06, IF-API-06)",
+  "$id": "urn:n2sf:gateway:verdict-record:2",
+  "title": "판정 기록 v2(FR-LOG-03~06, IF-API-06)",
   "description": "core 가 요청마다 한 건을 경계 VM 저장소(감사 위치)에 남기고 GET /v1/verdicts 로 읽기 전용 제공한다. 요청 원문, 탐지된 값, 사용자 sub·단말 ID·요청 ID 원값은 넣지 않는다.",
   "type": "object",
   "additionalProperties": false,
   "required": ["record_version", "ts", "request_ref", "user_ref", "terminal_ref", "role", "path_mode", "experimental", "posture", "stages", "action", "codes", "controls", "aggregate_grade", "dest_id", "policy_version", "scope_version", "defaults_used", "cert_hash", "evidence_hash", "detail"],
   "properties": {
-    "record_version": {"const": "1"},
+    "record_version": {"enum": ["1", "2"]},
     "ts": {"type": "number"},
     "request_ref": {"anyOf": [{"$ref": "#/$defs/hex64"}, {"type": "null"}]},
     "user_ref": {"anyOf": [{"$ref": "#/$defs/hex64"}, {"type": "null"}]},
@@ -56,7 +56,22 @@
       "properties": {
         "manifest_hash": {"type": "string"},
         "session_floor": {"type": "string"},
-        "components": {"type": "array"},
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cid", "kind", "grade", "basis_kind", "basis_hash"],
+            "properties": {
+              "cid": {"type": "string"},
+              "kind": {"type": "string"},
+              "grade": {"enum": ["O", "S", "C", null]},
+              "basis_kind": {"type": "string"},
+              "basis_hash": {"$ref": "#/$defs/hex64"},
+              "rule_ids": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9-]{1,40}$"}}
+            }
+          }
+        },
         "label_mismatches": {"type": "array"},
         "upgrades": {"type": "array"},
         "unresolved": {"type": "array"},
@@ -67,6 +82,12 @@
         "error": {"type": "string"},
         "reason": {"type": "string"}
       }
+    }
+  },
+  "if": {"properties": {"record_version": {"const": "2"}}},
+  "then": {
+    "properties": {
+      "detail": {"properties": {"components": {"items": {"required": ["rule_ids"]}}}}
     }
   },
   "$defs": {

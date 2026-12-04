@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse
 
 from backend.common import http as safe_http
 from backend.common.observation import BANNER
-from backend.common.oidc import AuthError, TokenVerifier
+from backend.common.oidc import ADMIN_ROLE, AuthError, TokenVerifier
 from backend.common.policy import load_bundle
 from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
 from backend.common.webui import StaticUI
@@ -85,9 +85,6 @@ def _actor(request: Request) -> Actor:
     p = parts()
     principal = p["verifier"].verify(request.headers.get("authorization"))
     return Actor(actor_ref(p["actor_key"], principal.sub), principal.roles)
-
-
-ADMIN_ROLE = "n2sf-admin"
 
 
 def _admin(request: Request) -> JSONResponse | None:
@@ -177,17 +174,17 @@ async def reject(proposal_id: int, request: Request):
         return _err(exc)
 
 
-async def _get(base: str, path: str, params: dict | None = None) -> JSONResponse:
+async def _get(base: str, path: str, params: dict | None = None, *, headers: dict | None = None) -> JSONResponse:
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            r = await safe_http.arequest(client, "GET", f"{base.rstrip('/')}{path}", params=params)
+            r = await safe_http.arequest(client, "GET", f"{base.rstrip('/')}{path}", params=params, headers=headers)
         return JSONResponse(r.json(), status_code=r.status_code)
     except (httpx.HTTPError, ValueError, safe_http.UnsafeResponse):
         return JSONResponse({"error": "upstream_unavailable"}, status_code=502)
 
 
-async def _core(path: str, params: dict | None = None) -> JSONResponse:
-    return await _get(config.CORE_URL, path, params)
+async def _core(request: Request, path: str, params: dict | None = None) -> JSONResponse:
+    return await _get(config.CORE_URL, path, params, headers={"authorization": request.headers["authorization"]})
 
 
 @app.get("/v1/verdicts")
@@ -195,7 +192,7 @@ async def verdicts(request: Request):
     if (denied := _admin(request)) is not None:
         return denied
     allowed = {"limit", "action", "code", "dest_id", "path_mode", "since"}
-    return await _core("/v1/verdicts", {k: v for k, v in request.query_params.items() if k in allowed})
+    return await _core(request, "/v1/verdicts", {k: v for k, v in request.query_params.items() if k in allowed})
 
 
 @app.get("/v1/verdicts/{request_ref}")
@@ -204,7 +201,7 @@ async def verdict(request_ref: str, request: Request):
         return denied
     if len(request_ref) != 64 or any(c not in "0123456789abcdef" for c in request_ref):
         return JSONResponse({"error": "bad_ref"}, status_code=400)
-    return await _core(f"/v1/verdicts/{request_ref}")
+    return await _core(request, f"/v1/verdicts/{request_ref}")
 
 
 PATHMON_VIEWS = ("flow", "requests", "ohttp", "rules", "actions", "alerts")

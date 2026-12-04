@@ -1,15 +1,15 @@
 /* 생성물: 손으로 고치지 않는다.
- * 원본: backend/common/schemas/verdict_record.schema.json (urn:n2sf:gateway:verdict-record:1)
+ * 원본: backend/common/schemas/verdict_record.schema.json (urn:n2sf:gateway:verdict-record:2)
  * 다시 만들기: cd frontend && npm run gen
  */
 
 export type Hex64 = string;
 
 /**
- * 판정 기록 v1(FR-LOG-03~06, IF-API-06) / core 가 요청마다 한 건을 경계 VM 저장소(감사 위치)에 남기고 GET /v1/verdicts 로 읽기 전용 제공한다. 요청 원문, 탐지된 값, 사용자 sub·단말 ID·요청 ID 원값은 넣지 않는다.
+ * 판정 기록 v2(FR-LOG-03~06, IF-API-06) / core 가 요청마다 한 건을 경계 VM 저장소(감사 위치)에 남기고 GET /v1/verdicts 로 읽기 전용 제공한다. 요청 원문, 탐지된 값, 사용자 sub·단말 ID·요청 ID 원값은 넣지 않는다.
  */
 export interface VerdictRecord {
-  record_version: "1";
+  record_version: "1" | "2";
   ts: number;
   request_ref: Hex64 | null;
   user_ref: Hex64 | null;
@@ -47,7 +47,14 @@ export interface VerdictRecord {
   detail: {
     manifest_hash?: string;
     session_floor?: string;
-    components?: unknown[];
+    components?: {
+      cid: string;
+      kind: string;
+      grade: "O" | "S" | "C" | null;
+      basis_kind: string;
+      basis_hash: Hex64;
+      rule_ids?: string[];
+    }[];
     label_mismatches?: unknown[];
     upgrades?: unknown[];
     unresolved?: unknown[];
@@ -68,4 +75,4 @@ export interface VerdictRecord {
   };
 }
 
-export const VerdictRecordSchemaId = "urn:n2sf:gateway:verdict-record:1" as const;
+export const VerdictRecordSchemaId = "urn:n2sf:gateway:verdict-record:2" as const;

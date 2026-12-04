@@ -267,13 +267,13 @@ class RiskRuleEngine:
         if "B-PTH" in event["codes"]:
             self._hit("PC01", event, "B-PTH")
             done.append(self._record_block("PC01", event, "B-PTH"))
-        elif event["stage"] == "egress_sent" and event.get("transport") == "plain" and bundle.transport.get("mode") == "ohttp_required":
+        elif (event["source"], event["stage"], event.get("transport")) == ("egress", "egress_sent", "plain") and bundle.transport.get("mode") == "ohttp_required":
             self._hit("PC01", event, "B-PTH")
             done.append(self.suspend("PC01", event.get("dest_id"), "B-PTH", event.get("policy_version")))
         # PC02 처리 출처 위반: 반입 판정에서 D-FNO·D-DRF 1건이면 목적지 정지(정책 auto_rules.suspend_on 범위 안)
         suspend_on = set(bundle.auto_rules.get("suspend_on", [])) & {"D-FNO", "D-DRF"}
         for code in event["codes"]:
-            if code in suspend_on and event["stage"] == "import":
+            if code in suspend_on and (event["source"], event["stage"], event["verdict"]) == ("core", "import", "block"):
                 self._hit("PC02", event, code)
                 done.append(self.suspend("PC02", event.get("dest_id"), code, event.get("policy_version")))
                 self._propose("PC02", "resume_destination", event.get("dest_id"), code)

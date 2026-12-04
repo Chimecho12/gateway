@@ -7,7 +7,7 @@
 엔드포인트
   POST /v1/chat/completions        업무 단말(zone_a). Authorization: Bearer <OIDC 토큰>,
                                    x-n2sf-transport: plain | ohttp-only | ohttp(기본), x-n2sf-terminal-id
-  GET  /v1/verdicts                판정 기록 목록(읽기 전용, 경계 VM 내부). limit, action, code, dest_id, path_mode, since
+  GET  /v1/verdicts                관리자 전용 판정 기록 목록. limit, action, code, dest_id, path_mode, since
   GET  /v1/verdicts/{request_ref}  판정 기록 단건
   GET  /v1/codes                   판정 코드 사전(DR-SCH-10)
   GET  /healthz
@@ -18,13 +18,16 @@ import time
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from backend.common import http as safe_http
+from backend.common.canonical import canonical_json, hmac_hex
 from backend.common.codes import dictionary, explain
+from backend.common.oidc import ADMIN_ROLE, AuthError
 from backend.common.policy import Destination
 from backend.common.schema import versions as schema_versions
-from backend.gateway.core.pipeline import RequestMeta, SendResult
+from backend.gateway.core.pipeline import RECORD_VERSION, RequestMeta, SendResult
 from lab import config
 from lab.services.runtime import CoreRuntime, build_core
 
@@ -48,12 +51,16 @@ async def send(dest: Destination, envelope: dict, path_mode: str) -> SendResult:
     try:
         async with httpx.AsyncClient(timeout=config.HTTP_TIMEOUT) as client:
             if dest.via_ohttp:
-                r = await client.post(f"{config.EGRESS_URL}/send", json={**envelope, "transport": path_mode, "dest_id": dest.dest_id})
+                assert runtime is not None
+                outbound = {**envelope, "transport": path_mode, "dest_id": dest.dest_id}
+                signature = hmac_hex(runtime.egress_key, canonical_json(outbound))
+                r = await safe_http.arequest(client, "POST", f"{config.EGRESS_URL}/send",
+                                             json=outbound, headers={config.EGRESS_SIGNATURE_HEADER: signature})
                 data = r.json()
                 return SendResult(int(data.get("status", 0)), data.get("payload"), data.get("transport_code"), data.get("relay_id"), data.get("resp_kind", "json"))
-            r = await client.post(f"{config.INTERNAL_NODE_URL}/plain", json=envelope)
+            r = await safe_http.arequest(client, "POST", f"{config.INTERNAL_NODE_URL}/plain", json=envelope)
             return SendResult(r.status_code, r.json(), None, None, "json")
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError, safe_http.UnsafeResponse):
         return SendResult(0, None, "T-NET", None, "error")
 
 
@@ -76,27 +83,28 @@ async def codes():
     return dictionary()
 
 
-@app.get("/v1/verdicts")
+def require_admin(request: Request) -> None:
+    assert runtime is not None
+    try:
+        runtime.pipeline.verifier.verify(request.headers.get("authorization"), required_roles=(ADMIN_ROLE,))
+    except AuthError as exc:
+        raise HTTPException(status_code=403 if exc.reason == "role" else 401, detail="auth") from exc
+
+
+@app.get("/v1/verdicts", dependencies=[Depends(require_admin)])
 async def verdicts(limit: int = 50, action: str | None = None, code: str | None = None, dest_id: str | None = None, path_mode: str | None = None, since: float | None = None):
     assert runtime is not None
     records = runtime.store.query(limit=limit, action=action, code=code, dest_id=dest_id, path_mode=path_mode, since=since)
-    return {"record_version": "1", "count": len(records), "records": records}
+    return {"record_version": RECORD_VERSION, "count": len(records), "records": records}
 
 
-@app.get("/v1/verdicts/{request_ref}")
+@app.get("/v1/verdicts/{request_ref}", dependencies=[Depends(require_admin)])
 async def verdict(request_ref: str):
     assert runtime is not None
     record = runtime.store.get(request_ref)
     if record is None:
         return JSONResponse({"error": "not_found"}, status_code=404)
     return record
-
-
-@app.get("/audit")
-async def audit(n: int = 10):
-    """이전 판 호환(최근 판정 기록). 새 화면은 /v1/verdicts 를 쓴다."""
-    assert runtime is not None
-    return list(reversed(runtime.store.query(limit=n)))
 
 
 @app.post("/v1/chat/completions")
@@ -124,7 +132,6 @@ async def chat(request: Request):
         "policy_version": record["policy_version"],
         "scope_version": record["scope_version"],
         "turn_ref": decision.certificate.cert_hash if (outcome.action == "PASS" and decision.certificate) else None,
-        "rendered_user": decision.outbound_body["messages"][-1]["content"] if (outcome.action == "PASS" and decision.outbound_body) else None,
         "latency_ms": round((time.perf_counter() - started) * 1000, 3),
     }
     body = {"n2sf": n2sf}

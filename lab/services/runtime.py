@@ -34,6 +34,7 @@ class CoreRuntime:
     registry: RegistryStore
     store: VerdictStore
     telemetry: TelemetryEmitter
+    egress_key: bytes
 
 
 def load_catalog(state: Path) -> CatalogStore:
@@ -43,6 +44,22 @@ def load_catalog(state: Path) -> CatalogStore:
 
 def load_documents(state: Path) -> dict[str, str]:
     return {p.stem: p.read_text(encoding="utf-8") for p in sorted((state / "documents").glob("*.txt"))}
+
+
+def load_event_keys(state: Path) -> dict[str, bytes]:
+    return {source: base64.b64decode(key, validate=True) for source, key in read_json(state / "keys" / "telemetry.json").items()}
+
+
+def load_egress_key(state: Path) -> bytes:
+    key = base64.b64decode(read_json(state / "keys" / "core_to_egress.json")["key"], validate=True)
+    if len(key) < 32:
+        raise ValueError("core·egress 전송 인증 키가 필요하다")
+    return key
+
+
+def build_telemetry(state: Path, source: str) -> TelemetryEmitter:
+    key = load_event_keys(state)[source] if config.PATHMON_URL else None
+    return TelemetryEmitter(config.PATHMON_URL, source, key=key)
 
 
 def _csv(value: str) -> tuple[str, ...]:
@@ -74,7 +91,7 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
     watch = BundleWatcher(live / BUNDLE_FILE, policy_ring, bundle) if live else None
     policy = PolicyStore(bundle, policy_ring, status_path, watch)
     store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR)
-    telemetry = TelemetryEmitter(config.PATHMON_URL, "core")
+    telemetry = build_telemetry(state, "core")
     pipeline = GatewayPipeline(
         catalog=catalog,
         registry=registry,
@@ -83,14 +100,15 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
         user_keys=load_ring(state / "rings" / "users.json"),
         policy=policy,
         dlp=DlpHttpClient(config.DLP_URL, config.DLP_TIMEOUT_MS),
-        issuer=CertificateIssuer(load_signing_key(state / "keys" / "inst_cert_signing.json"), refs, ttl_seconds=120),
+        issuer=CertificateIssuer(load_signing_key(state / "keys" / "inst_cert_signing.json"), refs,
+                                 boundary_key=load_signing_key(state / "keys" / "boundary_signing.json")),
         refs=refs,
         verifier=TokenVerifier(oidc_config(state)),
         importer=ImportJudge(load_ring(state / "rings" / "nodes.json")),
         telemetry=telemetry,
         store=store,
     )
-    return CoreRuntime(pipeline, policy, registry, store, telemetry)
+    return CoreRuntime(pipeline, policy, registry, store, telemetry, load_egress_key(state))
 
 
 def build_dlp(state: Path, scope_path: str = ""):

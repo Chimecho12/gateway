@@ -5,6 +5,7 @@ config/policy/policy.json 원본에서 판을 만들고 정책 서명 키(state/
 수정 시각을 보고 다시 읽으며, 서명이 맞지 않으면 이전 판을 그대로 쓴다. 판마다 policy_version 이 달라 판정 기록에 남는다.
 
   python -m lab.tools.policy apply ohttp_required        PC01: 평문 경로를 B-PTH 로 막는 판
+  python -m lab.tools.policy apply plain_allowed         C02: 경로 ① 평문 비교 실험 판
   python -m lab.tools.policy apply ohttp_only            경로 ② 실험 판(확인서·처리 증거 끔)
   python -m lab.tools.policy apply gpt2                  공개 소형 언어 모델(고정 리비전 해시)을 승인 모델에 더한 판
   python -m lab.tools.policy apply ohttp_only gpt2       여러 판을 겹칠 수 있다
@@ -28,14 +29,14 @@ from lab.store import load_signing_key, read_json
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "config" / "policy" / "policy.json"
-SUFFIX = {"ohttp_required": "ohttp-req", "ohttp_only": "ohttp-only", "gpt2": "gpt2"}
+SUFFIX = {"ohttp_required": "ohttp-req", "plain_allowed": "plain", "ohttp_only": "ohttp-only", "gpt2": "gpt2"}
 
 
 def build(source: dict, variants: list[str]) -> dict:
     src = json.loads(json.dumps(source))
     for v in variants:
-        if v == "ohttp_required":
-            src["transport"]["mode"] = "ohttp_required"
+        if v in ("ohttp_required", "plain_allowed"):
+            src["transport"]["mode"] = v
         elif v == "ohttp_only":
             src["experiments"]["ohttp_only"] = True
         elif v == "gpt2":

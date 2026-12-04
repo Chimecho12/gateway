@@ -1,6 +1,6 @@
 """판정 기록(FR-LOG-03~06)과 확인서 보관.
 
-요청마다 판정 기록 v1(verdict_record.schema.json) 한 건을 경계 VM 저장소(감사 위치, compose 의 S_STORE)에
+요청마다 판정 기록 v2(verdict_record.schema.json) 한 건을 경계 VM 저장소(감사 위치, compose 의 S_STORE)에
 JSON Lines 로 덧붙이고, 발급한 내부 확인서도 같은 곳에 둔다. 기록에는 요청 원문, 탐지된 값,
 사용자 sub·단말 ID·요청 ID 원값을 넣지 않는다(HMAC 참조값·해시·코드·등급·규칙 ID 만).
 읽기 API(core GET /v1/verdicts, /v1/verdicts/{request_ref})는 이 저장소를 읽기만 한다.

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import sys
 
 from lab.terminal.client import ACTION_KO, Terminal
@@ -39,12 +40,16 @@ def run_one(t: Terminal, s: Scenario, verbose: bool = True) -> bool:
 
 
 def main() -> None:
-    arg = sys.argv[1] if len(sys.argv) > 1 else "list"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scenario", nargs="?", default="list")
+    parser.add_argument("--experimenter", action="store_true", help="시험 발급자 토큰에 실험자 역할을 포함한다")
+    args = parser.parse_args()
+    arg = args.scenario
     if arg == "list":
         for s in SCENARIOS:
             print(f"{s.sid}  {s.title}" + (f"   [사전 설정: {s.requires}]" if s.requires else ""))
         return
-    t = Terminal()
+    t = Terminal(experimenter=args.experimenter)
     if arg == "basic":
         rows = [(s, run_one(t, s, verbose=False)) for s in SCENARIOS if not s.requires]
         print(f"{'ID':<5}{'기대':<7}{'결과':<6} 제목")

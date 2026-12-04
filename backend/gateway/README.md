@@ -8,9 +8,9 @@ core 는 단말 요청을 고정 단계(인증 → 단말 상태 → 형식 → 
 | `core/auth.py`, `core/posture.py` | 인증(OIDC, 구현은 `backend/common/oidc.py`), 단말 상태 |
 | `core/manifest/`, `core/labels/` | 매니페스트 재조립·피복 검사, 문서 라벨 읽기 |
 | `core/dlp_client.py` | dlp-svc 호출(IF-API-04, 실패하면 B-ERR) |
-| `core/certificate.py` | 내부 확인서(cert_version 2) |
+| `core/certificate.py` | 내부 확인서 v3, 별도 경계 키로 서명한 외부 노드용 최소 확인서 v1 |
 | `core/import_judge.py` | 응답 반입 판정(처리 증거·모델 해시·노드 키·응답 해시) |
-| `core/records.py`, `core/statement.py` | 판정 기록 v1, 등급 근거서·안내문 |
+| `core/records.py`, `core/statement.py` | 판정 기록 v2, 등급 근거서·안내문 |
 | `core/policy_store.py` | 정책 묶음·목적지 상태 |
 | `egress/guard/` | 송신 검사(TransportGuard, B-PTH·B-KEY·B-IDN, README 따로) |
 | `lab/services/core_app.py`, `lab/services/egress_app.py` | HTTP 서비스 |
@@ -20,12 +20,18 @@ core 는 단말 요청을 고정 단계(인증 → 단말 상태 → 형식 → 
 | 방향 | 형식 |
 |---|---|
 | 단말 → core | `POST /v1/chat/completions`, `authorization: Bearer <OIDC>`, `x-n2sf-transport: ohttp(기본) / ohttp-only / plain`, `x-n2sf-terminal-id`. 본문은 매니페스트(`backend/common/schemas/manifest.schema.json`) |
-| core 읽기 | `GET /v1/verdicts?limit&action&code&dest_id&path_mode&since`, `GET /v1/verdicts/{request_ref}`(판정 기록 v1, `verdict_record.schema.json`), `GET /v1/codes`(판정 코드 사전) |
+| core 읽기 | `GET /v1/verdicts?limit&action&code&dest_id&path_mode&since`, `GET /v1/verdicts/{request_ref}`(관리자 전용 판정 기록), `GET /v1/codes`(판정 코드 사전) |
 | core → egress | `POST /send`: 확인서 + 재조립 본문. egress 는 등록부·서명 키를 갖지 않는다 |
 | egress → 릴레이 | 경로 ③ `ohttp`(확인서를 캡슐 안 헤더에), ② `ohttp-only`(실험 정책), ① `plain`(비교용, 정책 `transport.mode = plain_allowed` 일 때만) |
 | core·egress → pathmon | 텔레메트리 이벤트 v1(`telemetry_event.schema.json`), 실패해도 판정 경로는 계속 |
 
-판정 기록 읽기 API 는 경계 VM 안에서만 닿는다. 관리망에서는 control 의 중계(`/v1/verdicts`)와 관리 대시보드(`/ui/admin/`)로 본다.
+판정 기록 읽기 API는 `n2sf-admin` 토큰을 검증한다. 관리망의 control도 같은 토큰을 검증하고 core에 전달한다. v2 기록은 구성요소별 규칙 ID를 포함하며 기존 v1 기록도 읽을 수 있다.
+
+외부 송신 요청은 core와 egress 사이의 전용 키로 인증한다. 경로 ①·②에는 서명된 실험 정책과 `n2sf-experimenter` 역할이 필요하다. 경로 ①·③의 외부 노드는 최소 확인서만 받고, core는 실제로 보낸 확인서에 처리 증거를 대조한다.
+
+경계 VM 배포 시 `S_STORE`를 호스트의 암호화된 볼륨에 지정한다. 로컬 실습의 기본 폴더는 평문이며 암호화 저장소 요건을 충족하려면 호스트 볼륨 설정이 필요하다.
+
+세션 하한은 같은 세션 안에서만 적용된다. 단말이 제공한 ID의 참조값은 단말 상태가 미확인인 실습에서 조회 상관값으로 쓴다.
 
 ## 실행
 

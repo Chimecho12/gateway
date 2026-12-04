@@ -22,6 +22,10 @@
 | DeepProve | 미사용 | - | 미사용, 조건 확인 필요 | 노드 증명 후보. 이번 범위에서 쓰지 않음 |
 | osquery | 미사용 | - | 미사용, 조건 확인 필요 | 단말 상태 수집 후보. 이번 범위에서 쓰지 않음 |
 
+2026-12-04 기준 PyPI의 httpx 최신 안정판은 0.29.0이다. core, dlp, relay, egress, control 사이 JSON 응답은 압축을 거절하고 크기를 제한하는 raw 스트림으로 받는다. 텔레메트리 발행기는 수신 상태만 읽는다. 0.29.0 이후 보안 패치 안정판이 나오면 고정값을 다시 검토한다. [PyPI httpx 릴리스](https://pypi.org/project/httpx/#history)
+
+PyJWT 하한은 2.15.1이며 python-multipart는 설치하지 않는다.
+
 ## 모델 받기와 확인
 
 ```bash

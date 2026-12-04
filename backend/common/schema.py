@@ -17,6 +17,7 @@ FILES = {
     "dlp_request": "dlp_judge_request.schema.json",  # DR-SCH-02
     "dlp_response": "dlp_judge_response.schema.json",  # DR-SCH-02
     "internal_certificate": "internal_certificate.schema.json",  # DR-SCH-03
+    "external_certificate": "external_certificate.schema.json",
     "node_evidence": "node_evidence.schema.json",  # DR-SCH-05
     "telemetry_event": "telemetry_event.schema.json",  # DR-SCH-07
     "policy_bundle": "policy_bundle.schema.json",  # DR-SCH-08

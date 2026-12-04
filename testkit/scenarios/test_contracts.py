@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import copy
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -49,8 +50,9 @@ WEIGHTS = ROOT / "lab" / "models" / "mock-llm-1.weights.json"
 def test_ct01_schema_versions_are_published():
     v = versions()
     assert v["dlp_request"] == "1.1" and v["dlp_response"] == "1.1"
-    assert v["internal_certificate"] == "2" and v["node_evidence"] == "1" and v["telemetry_event"] == "1"
-    assert v["policy_bundle"] == "1" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "1"
+    assert v["internal_certificate"] == "3" and v["external_certificate"] == "1"
+    assert v["node_evidence"] == "1" and v["telemetry_event"] == "1"
+    assert v["policy_bundle"] == "1" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "2"
 
 
 def test_ct02_code_dictionary_fills_only_confirmed_controls():
@@ -116,6 +118,13 @@ def test_ma06_gateway_has_no_grade_decision_logic():
         text = path.read_text(encoding="utf-8")
         for word in ("GradeCombiner", "decisive_floor", "advisory_floor", "SentenceIndex", "EvidenceEngine"):
             assert word not in text, f"{path.name}: {word}"
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Attribute):
+                assert node.attr not in {"highest", "UNRESOLVED_DEFAULT"}, path
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"min", "max"}:
+                if path.name == "session.py" and ast.unparse(node) == "max(self._floor.get(session_key, Grade.O), grade)":
+                    continue  # 이미 집행한 세션 하한의 단조 저장
+                assert not {"grade", "aggregate_grade", "Grade"} & {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}, path
 
 
 def test_ma06_dlp_and_node_boundaries():
@@ -129,7 +138,7 @@ def test_ma06_dlp_and_node_boundaries():
 
 
 def test_tl01_telemetry_never_blocks_and_drops_when_full():
-    tel = TelemetryEmitter("http://127.0.0.1:9", "core", timeout=0.2, max_queue=5)
+    tel = TelemetryEmitter("http://127.0.0.1:9", "core", key=secrets.token_bytes(32), timeout=0.2, max_queue=5)
     started = time.perf_counter()
     for _ in range(300):
         tel.emit("dlp", "pass", latency_ms=1.0)
@@ -191,8 +200,8 @@ def test_ks01_each_service_directory_holds_only_its_own_keys(state):
     assert _private_ids(state / "admin") == {"POL-ADMIN-01"}
     master = read_json(state / "core" / "keys" / "hmac_key.json")["key"]
     assert master not in json.dumps(read_json(state / "dlp" / "keys" / "dlp_hmac.json"))
-    # 노드는 기관 확인서 공개키만 받는다
-    assert [r["key_id"] for r in read_json(state / "node" / "inst_cert_ring.json")] == ["INST-CERT-01"]
+    assert [r["key_id"] for r in read_json(state / "node" / "boundary_ring.json")] == ["BOUNDARY-01"]
+    assert [r["key_id"] for r in read_json(state / "node_int" / "inst_cert_ring.json")] == ["INST-CERT-01"]
 
 
 def test_ks01_approved_model_hash_matches_mock_weights_file(state):
@@ -210,13 +219,18 @@ def test_ks01_approved_model_hash_matches_mock_weights_file(state):
 
 
 def _node_sender(state: Path):
-    ring = load_ring(state / "node" / "inst_cert_ring.json")
+    ring = load_ring(state / "node" / "boundary_ring.json")
+    internal_ring = load_ring(state / "node_int" / "inst_cert_ring.json")
     nodes = {"ext-ai": (NodePrecheck("ext-ai", Grade.O, ring), load_signing_key(state / "node" / "evidence_signing.json")),
-             "int-ai": (NodePrecheck("int-ai", Grade.S, ring), load_signing_key(state / "node_int" / "evidence_signing.json"))}
+             "int-ai": (NodePrecheck("int-ai", Grade.S, internal_ring), load_signing_key(state / "node_int" / "evidence_signing.json"))}
 
     async def send(dest, envelope, path_mode):
         precheck, key = nodes[dest.dest_id]
         cert, salt, body = envelope["certificate"], envelope["salt"], envelope["body"]
+        schema = "external_certificate" if dest.via_ohttp else "internal_certificate"
+        assert not schema_errors(schema, cert)
+        if dest.via_ohttp:
+            assert not {"request_ref", "terminal_ref", "user_ref", "session", "registry_snapshot", "catalog_hash", "policy_version"} & cert.keys()
         assert body_digest(salt, body) == cert["body_digest"]
         if not precheck.check(cert, salt, body).ok:
             return SendResult(403, {"error": {"code": "N-SIG"}})
@@ -237,6 +251,8 @@ def test_api01_core_endpoints_and_verdict_api(state, tmp_path, monkeypatch):
     client = ManifestClient(load_catalog(term), load_documents(term), load_signing_key(term / "keys" / "user-001.json"))
     token = issuer.mint(issuer.load_private(state / "issuer"), "user-001")
     headers = {"authorization": f"Bearer {token}", "x-n2sf-terminal-id": "TERM-LAB-001"}
+    admin_token = issuer.mint(issuer.load_private(state / "issuer"), "admin-001", ["n2sf-admin"])
+    admin = {"authorization": f"Bearer {admin_token}"}
 
     def summary(session):
         return client.request("TPL-SUMMARY-01", session, model="ext-ai").slot("length", "3문장").slot("lang", "한국어로")
@@ -244,25 +260,41 @@ def test_api01_core_endpoints_and_verdict_api(state, tmp_path, monkeypatch):
     with TestClient(core_app.app) as tc:
         core_app.runtime.pipeline.dlp = InProcessDlpClient(build_dlp(state / "dlp").judge)
         health = tc.get("/healthz").json()
-        assert health["policy_version"] == "p-2026-12-04-lab-1" and health["schemas"]["internal_certificate"] == "2"
+        assert health["policy_version"] == "p-2026-12-04-lab-1" and health["schemas"]["internal_certificate"] == "3"
         no_token = tc.post("/v1/chat/completions", json=summary("sess-api0-0001").document("D-1001").build())
         assert no_token.status_code == 403 and no_token.json()["n2sf"]["codes"] == ["B-AUT"]
         blocked = tc.post("/v1/chat/completions", json=summary("sess-api0-0002").document("D-3001", claimed="C").build(claimed_grade="C"), headers=headers)
         assert blocked.status_code == 403 and blocked.json()["n2sf"]["codes"] == ["B-GRD"]
         ok = tc.post("/v1/chat/completions", json=summary("sess-api0-0003").document("D-1001").free_text("일정 위주로").build(), headers=headers)
         body = ok.json()
+        assert "rendered_user" not in body["n2sf"] and "일정 위주로" not in json.dumps(body, ensure_ascii=False)
         assert ok.status_code == 200 and body["n2sf"]["action"] == "PASS" and body["choices"][0]["message"]["content"] == "모의 응답"
         assert body["n2sf"]["evidence_check"] == "일치" and [s["stage"] for s in body["n2sf"]["stages"]][-1] == "record"
 
-        listing = tc.get("/v1/verdicts").json()
-        assert listing["record_version"] == "1" and listing["count"] == 3
+        ref = body["n2sf"]["request_ref"]
+        for url in ("/v1/verdicts", f"/v1/verdicts/{ref}"):
+            assert tc.get(url).status_code == 401
+            assert tc.get(url, headers=headers).status_code == 403
+            assert tc.get(url, headers={"authorization": "Bearer invalid"}).status_code == 401
+        assert tc.get("/audit", headers=admin).status_code == 404
+        listing = tc.get("/v1/verdicts", headers=admin).json()
+        assert listing["record_version"] == "2" and listing["count"] == 3
         assert [r["action"] for r in listing["records"]] == ["PASS", "BLOCK", "BLOCK"]
         for r in listing["records"]:
             assert schema_errors("verdict_record", r) == []
-        assert tc.get("/v1/verdicts", params={"action": "BLOCK", "code": "B-GRD"}).json()["count"] == 1
-        ref = body["n2sf"]["request_ref"]
-        assert tc.get(f"/v1/verdicts/{ref}").json()["cert_hash"]
-        assert tc.get("/v1/verdicts/" + "0" * 64).status_code == 404
+        assert tc.get("/v1/verdicts", params={"action": "BLOCK", "code": "B-GRD"}, headers=admin).json()["count"] == 1
+        saved = tc.get(f"/v1/verdicts/{ref}", headers=admin).json()
+        assert saved["cert_hash"]
+        assert tc.get("/v1/verdicts/" + "0" * 64, headers=admin).status_code == 404
+        cert = json.loads((tmp_path / "audit" / "certificates.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        assert cert["dlp"]["reason"] == saved["detail"]["dlp"]["reason"] == "NONE"
+        assert cert["dlp"]["defaults_used"] == saved["defaults_used"]
+        assert cert["dlp"]["engines"] == saved["detail"]["dlp"]["engines"]
+        assert [c["rule_ids"] for c in cert["labels"]] == [c["rule_ids"] for c in saved["detail"]["components"]]
+        saved["detail"]["components"][0].pop("rule_ids")
+        assert schema_errors("verdict_record", saved)
+        saved["record_version"] = "1"
+        assert not schema_errors("verdict_record", saved)
         assert tc.get("/v1/codes").json()["dictionary_version"]
         dumped = json.dumps(listing, ensure_ascii=False)
         assert "user-001" not in dumped and "TERM-LAB-001" not in dumped and "일정 위주로" not in dumped

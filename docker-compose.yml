@@ -16,6 +16,13 @@ x-app: &app
   image: n2sf-lab:local
   working_dir: /app
 
+# Keycloak 프로필에서도 core와 control은 같은 발급자와 토큰 대상을 검증한다.
+x-oidc: &oidc
+  N2SF_OIDC_ISSUER: "${N2SF_OIDC_ISSUER:-}"
+  N2SF_OIDC_AUDIENCE: "${N2SF_OIDC_AUDIENCE:-}"
+  N2SF_OIDC_JWKS_URL: "${N2SF_OIDC_JWKS_URL:-}"
+  N2SF_OIDC_ALGORITHMS: "${N2SF_OIDC_ALGORITHMS:-}"
+
 services:
   terminal:
     <<: *app
@@ -27,14 +34,10 @@ services:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.core_app:app", "--host", "0.0.0.0", "--port", "8080", "--log-level", "warning"]
     environment:
+      <<: *oidc
       N2SF_DLP_URL: "http://dlp:8085"
       N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-http://pathmon:8086}"
       N2SF_POLICY_LIVE_DIR: /policy
-      # Keycloak 으로 바꿀 때(--profile iam): N2SF_OIDC_ISSUER=http://keycloak:8080/realms/n2sf 등. 비우면 시험 발급자
-      N2SF_OIDC_ISSUER: "${N2SF_OIDC_ISSUER:-}"
-      N2SF_OIDC_AUDIENCE: "${N2SF_OIDC_AUDIENCE:-}"
-      N2SF_OIDC_JWKS_URL: "${N2SF_OIDC_JWKS_URL:-}"
-      N2SF_OIDC_ALGORITHMS: "${N2SF_OIDC_ALGORITHMS:-}"
       N2SF_OIDC_ALLOWED_ROLES: "${N2SF_OIDC_ALLOWED_ROLES:-}"
     volumes:
       - "./state/core:/state:ro"
@@ -60,6 +63,7 @@ services:
     <<: *app
     command: ["python", "-m", "uvicorn", "lab.services.control_app:app", "--host", "0.0.0.0", "--port", "8087", "--log-level", "warning"]
     environment:
+      <<: *oidc
       N2SF_POLICY_LIVE_DIR: /policy
       N2SF_CORE_URL: "http://gateway_core:8080"
       N2SF_PATHMON_URL: "http://pathmon:8086"

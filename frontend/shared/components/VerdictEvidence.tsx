@@ -1,4 +1,4 @@
-// 판정 근거 패널. 판정 기록 v1 한 건에서 단계별 근거(해시·코드·등급·규칙 ID·버전)만 보인다. 원문은 기록에 없다.
+// 판정 근거 패널은 단계별 해시·코드·등급·규칙 ID·버전을 표시한다.
 import type { ReactNode } from "react";
 import type { VerdictRecord } from "../types/generated";
 import { RESULT_LABEL } from "../codes";
@@ -44,18 +44,19 @@ function dlpBlock(r: VerdictRecord, d: Detail): ReactNode {
   const dlp = obj(d.dlp);
   const ev = obj(d.evidence);
   const engines = obj(dlp.engines);
-  const comps = list(d.components).map(obj);
+  const comps = Array.isArray(d.components) ? d.components.filter((component) => component && typeof component === "object") : [];
   return (
     <>
       <KeyValues
         items={[
           ["요청 등급", <GradeMark grade={r.aggregate_grade} />],
           ["dlp 판정", str(dlp.verdict)],
-          ["사유", ids(dlp.reasons)],
+          ["사유", dlp.reason === "NONE" ? "없음" : ids(dlp.reasons)],
           ["결정 규칙", ids(ev.decisive_rules)],
           ["경보 규칙", ids(ev.advisory_rules)],
           ["위험 규칙", ids(ev.risk_rules)],
           ["엔진", <span className="mono">{str(engines.engine_id ?? ev.engine_id)}</span>],
+          ["기준집 / 문장 지문 / 위험 규칙", [engines.baseline, engines.fingerprint, engines.risk].map(str).join(" / ")],
           ["Presidio", str(engines.presidio)],
           ["탐지 요약 해시", <span className="mono">{shortRef(str(dlp.findings_digest), 16)}</span>],
           ["판정 진술 해시", <span className="mono">{shortRef(str(ev.statement_digest), 16)}</span>],
@@ -85,6 +86,7 @@ function dlpBlock(r: VerdictRecord, d: Detail): ReactNode {
                 <th>등급</th>
                 <th>근거 종류</th>
                 <th>근거 해시</th>
+                <th>규칙 ID</th>
               </tr>
             </thead>
             <tbody>
@@ -97,6 +99,7 @@ function dlpBlock(r: VerdictRecord, d: Detail): ReactNode {
                   </td>
                   <td>{str(c.basis_kind)}</td>
                   <td className="mono">{shortRef(str(c.basis_hash), 16)}</td>
+                  <td>{ids(c.rule_ids)}</td>
                 </tr>
               ))}
             </tbody>
@@ -151,7 +154,7 @@ export function stageEvidence(r: VerdictRecord, stage: string): ReactNode {
       body = <KeyValues items={[["역할", r.role ?? "-"], ["사용자 참조값(HMAC)", <span className="mono">{shortRef(r.user_ref, 16)}</span>]]} />;
       break;
     case "posture":
-      body = <KeyValues items={[["단말 상태", r.posture], ["단말 참조값(HMAC)", <span className="mono">{shortRef(r.terminal_ref, 16)}</span>]]} />;
+      body = <KeyValues items={[["단말 상태", r.posture], ["단말 제공 참조값(HMAC)", <span className="mono">{shortRef(r.terminal_ref, 16)}</span>]]} />;
       break;
     case "format": {
       const cov = obj(d.coverage);

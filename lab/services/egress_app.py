@@ -13,30 +13,32 @@ core 가 넘긴 봉투만 다룬다. 등록부·기준집·서명 키에는 접�
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import time
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
 from pydantic import BaseModel, Field
 
 from backend.common import http as safe_http
 from backend.common.binding import bytes_bucket
-from backend.common.canonical import canonical_json, sha256_hex
+from backend.common.canonical import canonical_json, hmac_hex, sha256_hex
 from backend.common.policy import PolicyBundle, load_bundle
 from backend.common.policy_live import BUNDLE_FILE, BundleWatcher
-from backend.common.telemetry import TelemetryEmitter
+from backend.common.schema import errors as schema_errors
+from backend.common.signing import verify_object
 from backend.gateway.egress.guard import TransportGuard, from_env, guarded_check
 from backend.ohttp import bhttp
 from backend.ohttp.capsule import MEDIA_REQUEST, MEDIA_RESPONSE, OhttpError, seal_request
 from lab import config
+from lab.services.runtime import build_telemetry, load_egress_key
 from lab.store import load_ring, read_json
 
 app = FastAPI(title="gateway-egress")
 _parts: dict = {}
 guard: TransportGuard = from_env()
-telemetry = TelemetryEmitter(config.PATHMON_URL, "egress")
 RELAY_ID = "relay-lab-1"
 
 
@@ -49,6 +51,9 @@ def parts() -> dict:
         bundle = load_bundle(read_json(config.STATE_DIR / "policy" / "policy_bundle.json"), ring)
         live = Path(config.POLICY_LIVE_DIR) / BUNDLE_FILE if config.POLICY_LIVE_DIR else None
         _parts["watch"] = BundleWatcher(live, ring, bundle)
+        _parts["boundary_ring"] = load_ring(config.STATE_DIR / "rings" / "boundary.json")
+        _parts["core_key"] = load_egress_key(config.STATE_DIR)
+        _parts["telemetry"] = build_telemetry(config.STATE_DIR, "egress")
     return _parts
 
 
@@ -72,7 +77,7 @@ def _result(status: int, payload: dict | None, code: str | None, resp_kind: str)
 def _emit(env: Envelope, result: dict, started: float, pol: PolicyBundle) -> None:
     p = parts()
     ok = result["transport_code"] is None and result["status"] == 200
-    telemetry.emit(
+    p["telemetry"].emit(
         "egress_sent" if ok else "egress_failed",
         "pass" if ok else "block",
         request_ref=env.request_ref,
@@ -94,11 +99,14 @@ async def healthz():
     p = parts()
     pol = policy()
     return {"ok": True, "key_config_bytes": len(p["key_config"]), "policy_version": pol.policy_version, "transport_mode": pol.transport.get("mode"),
-            "guard": getattr(guard, "names", None), "policy_rejected": p["watch"].rejected, "telemetry": telemetry.stats()}
+            "guard": getattr(guard, "names", None), "policy_rejected": p["watch"].rejected, "telemetry": p["telemetry"].stats()}
 
 
 @app.post("/send")
-async def send(env: Envelope):
+async def send(env: Envelope, signature: str = Header(default="", alias=config.EGRESS_SIGNATURE_HEADER)):
+    expected = hmac_hex(parts()["core_key"], canonical_json(env.model_dump(exclude_unset=True)))
+    if not hmac.compare_digest(expected.encode("ascii"), signature.encode("utf-8")):
+        return _result(0, None, "B-PTH", "none")
     started = time.perf_counter()
     pol = policy()
     result = await _send(env, pol)
@@ -110,14 +118,19 @@ async def _send(env: Envelope, pol: PolicyBundle) -> dict:
     p = parts()
     if env.transport not in ("plain", "ohttp-only", "ohttp") or (env.transport != "ohttp-only" and (env.certificate is None or env.salt is None)):
         return _result(0, None, "T-REQ", "error")
-    headers = [("content-type", "application/json")]
-    if env.certificate is not None and env.transport != "plain":
-        headers += [("n2sf-certificate", base64.b64encode(canonical_json(env.certificate)).decode("ascii")), ("n2sf-salt", env.salt or "")]
+    header_names = ["content-type"]
+    if env.certificate is not None and env.transport == "ohttp":
+        header_names.extend(("n2sf-certificate", "n2sf-salt"))
     ctx = {"dest_id": env.dest_id, "transport": env.transport, "relay_id": RELAY_ID, "key_id": config.OHTTP_KEY_ID,
-           "headers": [name for name, _ in headers], "experiments": dict(pol.experiments)}
+           "headers": header_names, "experiments": dict(pol.experiments)}
     code = await guarded_check(guard, ctx, p["key_config_sha256"], dict(pol.transport))
     if code is not None:
         return _result(0, None, code, "none")
+    if env.transport == "ohttp-only":
+        if env.certificate is not None or env.salt is not None:
+            return _result(0, None, "T-REQ", "error")
+    elif schema_errors("external_certificate", env.certificate) or not verify_object(p["boundary_ring"], env.certificate):
+        return _result(0, None, "B-IDN", "none")
     try:
         async with httpx.AsyncClient(timeout=config.HTTP_TIMEOUT) as client:
             if env.transport == "plain":
@@ -126,6 +139,9 @@ async def _send(env: Envelope, pol: PolicyBundle) -> dict:
                     return _result(0, None, "T-NET", "error")
                 return _result(r.status_code, r.json(), None, "json")
 
+            headers = [("content-type", "application/json")]
+            if env.certificate is not None:
+                headers += [("n2sf-certificate", base64.b64encode(canonical_json(env.certificate)).decode("ascii")), ("n2sf-salt", env.salt or "")]
             inner = bhttp.Request("POST", "https", "node.n2sf.lab", "/v1/chat/completions", headers, canonical_json(env.body))
             capsule, octx = seal_request(p["key_config"], bhttp.encode_request(inner))
             r = await safe_http.arequest(client, "POST", f"{config.RELAY_URL}/relay", content=capsule, headers={"content-type": MEDIA_REQUEST})

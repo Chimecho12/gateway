@@ -19,7 +19,7 @@ core 가 넘긴 구성요소(첨부 문서, 자유 입력, 이전 대화)의 등
 | POST | `/v1/dlp/judge` | 요청 `backend/common/schemas/dlp_judge_request.schema.json`, 응답 `dlp_judge_response.schema.json`(판정, 사유 코드, 탐지 요약 해시, 엔진 정보, 범위표 판, defaults_used). 스키마가 틀리면 400 |
 | GET | `/healthz` | 범위표 판, 빈칸 현황, 엔진 판 |
 
-core 는 dlp-svc 가 실패하거나 제한 시간을 넘기면 보내지 않고 B-ERR 로 끝낸다. 판정 결과(등급, 결정·경보 규칙, 범위표 판, 기본값 칸)는 판정 기록 v1 의 `detail.dlp`·`detail.evidence`·`scope_version`·`defaults_used` 로 남고, 관리 대시보드 판정 기록 상세의 DLP 단계에 보인다.
+core는 dlp-svc가 실패하거나 제한 시간을 넘기면 B-ERR로 끝낸다. 판정 기록 v2에는 판정 사유, 범위표 판, 기본값 칸, 구성요소별 등급과 규칙 ID가 남는다. 관리 대시보드 판정 기록 상세의 DLP 단계에서 읽을 수 있다.
 
 ## 실행
 
