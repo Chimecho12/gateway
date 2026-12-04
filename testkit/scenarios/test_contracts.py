@@ -316,14 +316,14 @@ def test_api01_core_endpoints_and_verdict_api(state, tmp_path, monkeypatch):
     monkeypatch.setattr(core_app, "send", _node_sender(state))
     term = state / "terminal"
     client = ManifestClient(load_catalog(term), load_documents(term), load_signing_key(term / "keys" / "user-001.json"))
-    token = issuer.mint(issuer.load_private(state / "issuer"), "user-001")
+    token = issuer.mint(issuer.load_private(state / "issuer"), "user-001", extra={"n2sf_tid": "TERM-LAB-001"})
     headers = {"authorization": f"Bearer {token}", "x-n2sf-terminal-id": "TERM-LAB-001"}
     admin_token = issuer.mint(issuer.load_private(state / "issuer"), "admin-001", ["n2sf-admin"])
     deleg_key = load_signing_key(state / "control" / "keys" / delegation.KEY_FILE)
 
-    def admin() -> dict:
+    def admin(target=b"/v1/verdicts") -> dict:
         """control 이 관리자 토큰을 검증한 뒤 보내는 위임 주장(R2-L3). 1회용이라 요청마다 새로 만든다."""
-        return {delegation.HEADER: delegation.issue(deleg_key, "ab" * 8)}
+        return {delegation.HEADER: delegation.issue(deleg_key, "ab" * 8, target)}
 
     def summary(session):
         return client.request("TPL-SUMMARY-01", session, model="ext-ai").slot("length", "3문장").slot("lang", "한국어로")
@@ -354,10 +354,15 @@ def test_api01_core_endpoints_and_verdict_api(state, tmp_path, monkeypatch):
         assert [r["action"] for r in listing["records"]] == ["PASS", "BLOCK", "BLOCK"]
         for r in listing["records"]:
             assert schema_errors("verdict_record", r) == []
-        assert tc.get("/v1/verdicts", params={"action": "BLOCK", "code": "B-GRD"}, headers=admin()).json()["count"] == 1
-        saved = tc.get(f"/v1/verdicts/{ref}", headers=admin()).json()
+        assert tc.get("/v1/verdicts", params={"action": "BLOCK", "code": "B-GRD"}, headers=admin()).status_code == 401
+        filtered = "/v1/verdicts?action=BLOCK&code=B-GRD"
+        assert tc.get(filtered, headers=admin(filtered.encode())).json()["count"] == 1
+        detail = f"/v1/verdicts/{ref}"
+        assert tc.get(detail, headers=admin()).status_code == 401
+        saved = tc.get(detail, headers=admin(detail.encode())).json()
         assert saved["cert_hash"]
-        assert tc.get("/v1/verdicts/" + "0" * 64, headers=admin()).status_code == 404
+        missing = "/v1/verdicts/" + "0" * 64
+        assert tc.get(missing, headers=admin(missing.encode())).status_code == 404
         raw = (tmp_path / "audit" / "certificates.jsonl").read_text(encoding="utf-8")
         assert "일정 위주로" not in raw and saved["cert_hash"] not in raw  # 저장 시 암호화(R1-M13)
         cert = core_app.runtime.store.rows("certificates.jsonl")[-1]

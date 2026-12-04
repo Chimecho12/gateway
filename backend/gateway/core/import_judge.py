@@ -51,23 +51,25 @@ class SentContext:
     cert_commitment: str | None = None  # 보낸 확인서가 외부용 확인서일 때만
     c_salt_hex: str | None = field(default=None, repr=False)
     internal_cert: dict | None = field(default=None, repr=False)
+    read_opening: Callable[[], tuple[dict | None, str | None]] | None = field(default=None, repr=False)
 
     @classmethod
-    def from_certificate(cls, cert: dict, issued=None) -> "SentContext":
-        """cert 는 실제로 보낸 확인서, issued 는 core 가 발급해 보관한 내부 확인서와 c_salt(IssuedCertificate)."""
+    def from_certificate(cls, cert: dict, *, internal_cert: dict | None = None, c_salt_hex: str | None = None,
+                         read_opening: Callable[[], tuple[dict | None, str | None]] | None = None) -> "SentContext":
+        """cert 는 노드 전달용 확인서다. 열기 재료는 기관 보관소에서 읽는다."""
         return cls(certificate_hash(cert), cert["body_digest"], cert["nonce"], int(cert["issued_at"]), int(cert["expires_at"]), cert["dest_id"],
                    cert.get("cert_commitment") if xcert.is_xcert(cert) else None,
-                   getattr(issued, "c_salt_hex", None), getattr(issued, "cert", None))
+                   c_salt_hex, internal_cert, read_opening)
 
     def commitment_opens(self) -> bool:
         """커밋먼트 열기(FR-CRT-05). 외부용 확인서가 아니면(내부 노드·현행 확인서) 열 것이 없다."""
         if self.cert_commitment is None:
             return True
-        cert = self.internal_cert
-        if self.c_salt_hex is None or not isinstance(cert, dict):
+        cert, c_salt = self.read_opening() if self.read_opening is not None else (self.internal_cert, self.c_salt_hex)
+        if c_salt is None or not isinstance(cert, dict):
             return False
         try:
-            opened = xcert.commitment(self.c_salt_hex, cert)
+            opened = xcert.commitment(c_salt, cert)
         except (ValueError, TypeError):
             return False
         return (opened == self.cert_commitment and cert.get("nonce") == self.nonce and cert.get("body_digest") == self.body_digest

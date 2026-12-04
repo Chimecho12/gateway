@@ -20,13 +20,15 @@ from pathlib import Path
 import pytest
 
 from backend.common import xcert
-from backend.common.binding import certificate_hash
+from backend.common.binding import EVIDENCE_FIELD, certificate_hash
 from backend.common.grade import Grade
 from backend.common.observation import inst_fields, inst_fields_prev
 from backend.common.schema import errors as schema_errors
+from backend.common.sealed import seal
 from backend.common.signing import KeyRing, SigningKey, sign_detached
 from backend.gateway.core.import_judge import SentContext
 from backend.gateway.core.pipeline import EXPERIMENTER_ROLE, RequestMeta
+from backend.gateway.core.records import COMMITMENT_SALTS_FILE
 from backend.gateway.egress.guard import IdentityHygieneCheck, from_env
 from backend.node.precheck import NodePrecheck
 from lab import config
@@ -184,7 +186,7 @@ def test_xc04_commitment_opens_and_mismatch_is_d_swp(world):
     importer = world.pipeline.core.importer
     d = _passed(world, "sess-xc04-0001")
     x = _issuer(world).for_external_node(d.certificate)
-    sent = SentContext.from_certificate(x, d.certificate)
+    sent = SentContext.from_certificate(x, internal_cert=d.certificate.cert, c_salt_hex=d.certificate.c_salt_hex)
     assert sent.cert_commitment == x["cert_commitment"] and sent.commitment_opens()
     assert importer.judge(sent, dest, _node_payload(world, d, x)).ok
 
@@ -192,20 +194,23 @@ def test_xc04_commitment_opens_and_mismatch_is_d_swp(world):
     d2 = _passed(world, "sess-xc04-0002")
     x2 = _issuer(world).for_external_node(d2.certificate)
     wrong_salt = dataclasses.replace(d2.certificate, c_salt_hex=xcert.new_c_salt())
-    r = importer.judge(SentContext.from_certificate(x2, wrong_salt), dest, _node_payload(world, d2, x2))
+    r = importer.judge(SentContext.from_certificate(x2, internal_cert=wrong_salt.cert, c_salt_hex=wrong_salt.c_salt_hex),
+                       dest, _node_payload(world, d2, x2))
     assert (r.ok, r.code, r.step) == (False, "D-SWP", 4)
 
     # 공용 경계 키를 가진 쪽이 커밋먼트를 바꿔 다시 서명: 노드는 받지만 반입 판정이 커밋먼트를 열지 못한다
     d3 = _passed(world, "sess-xc04-0003")
     x3 = _resign(_issuer(world).for_external_node(d3.certificate), _shared_key(world), cert_commitment="c" * 64)
-    r = importer.judge(SentContext.from_certificate(x3, d3.certificate), dest, _node_payload(world, d3, x3))
+    r = importer.judge(SentContext.from_certificate(x3, internal_cert=d3.certificate.cert, c_salt_hex=d3.certificate.c_salt_hex),
+                       dest, _node_payload(world, d3, x3))
     assert (r.ok, r.code, r.step) == (False, "D-SWP", 4)
 
     # 다른 요청의 내부 확인서로 열기
     d4 = _passed(world, "sess-xc04-0004")
     x4 = _issuer(world).for_external_node(d4.certificate)
     other = dataclasses.replace(d4.certificate, cert=d3.certificate.cert)
-    r = importer.judge(SentContext.from_certificate(x4, other), dest, _node_payload(world, d4, x4))
+    r = importer.judge(SentContext.from_certificate(x4, internal_cert=other.cert, c_salt_hex=other.c_salt_hex),
+                       dest, _node_payload(world, d4, x4))
     assert (r.ok, r.code, r.step) == (False, "D-SWP", 4)
 
     # 열기 재료가 없음
@@ -220,6 +225,36 @@ def test_xc04b_pipeline_end_to_end_passes_with_external_certificate(world):
     o = asyncio.run(world.pipeline.handle(_client(world).request("TPL-FREE-01", "sess-xc04-0101").free_text("안녕하세요").build(), node))
     assert o.action == "PASS" and o.import_result is not None and o.import_result.ok
     assert o.decision.cert_profile == "external" and not o.decision.experimental
+
+
+@pytest.mark.parametrize(("damaged", "code", "step"), [
+    ("missing", "D-SWP", 4),
+    ("replaced", "D-SWP", 4),
+    ("missing_with_no_evidence", "D-EVI", 1),
+])
+def test_xc04c_pipeline_reopens_sealed_commitment_material(tmp_path, damaged, code, step):
+    w = build_world(audit_dir=tmp_path)
+    node = FakeNode(w)
+
+    async def send(dest, envelope, path_mode):
+        result = await node(dest, envelope, path_mode)
+        assert result.status == 200
+        salts = tmp_path / COMMITMENT_SALTS_FILE
+        if damaged == "replaced":
+            doc = w.store.rows(COMMITMENT_SALTS_FILE)[0]
+            row = json.loads(salts.read_bytes())
+            changed = seal(w.store._key, "commitment-salt", {**doc, "c_salt": xcert.new_c_salt()},
+                           seq=row["seq"], prev=row["prev"])
+            salts.write_text(json.dumps(changed) + "\n", encoding="utf-8")
+        else:
+            salts.unlink()
+        if damaged == "missing_with_no_evidence":
+            result.payload.pop(EVIDENCE_FIELD)
+        return result
+
+    outcome = asyncio.run(w.pipeline.handle(_body(w, "sess-xc04-0102"), send))
+    assert outcome.action == "BLOCK" and outcome.codes == [code] and outcome.content is None
+    assert outcome.import_result.step == step
 
 
 # XC05 ----------------------------------------------------------------------

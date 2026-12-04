@@ -18,7 +18,8 @@ sudo install -m 644 deploy/vm/gw/90-n2sf.conf /etc/sysctl.d/90-n2sf.conf
 sudo sysctl --system >/dev/null && sudo systemctl restart docker
 sudo systemctl enable --now n2sf-guard                                    # gw·term 만
 # 관리 PC 에서 나눈 이 VM 의 상태만 받는다(deploy/README.md '이관 절차'): dist_state/gw/ → state/
-sudo chown -R 10001:10001 state/policy_live state/control_data state/runtime secure/s_plain   # 컨테이너(uid 10001)가 쓰는 폴더
+sudo mkdir -p secure/sealed_audit
+sudo chown -R 10001:10001 state/policy_live state/control_data state/runtime secure/sealed_audit
 bash deploy/vm/common/clock-sync.sh                                       # 고친 곳 3
 docker compose build && docker compose up -d                              # Keycloak 도 쓰면: docker compose --profile iam up -d
 ```
@@ -44,4 +45,4 @@ gw 를 끌 때는 "서비스 내리기 → 저장소 닫기 → 끄기", 켤 때
 
 `guard.nft` 는 기본 차단이다(R1-L8): forward·input·output 세 사슬이 모두 `policy drop` 이고, 허용은 이름을 적은 것(zone_b 브리지 `n2sf-zb` 안의 넘기기, NAT 어댑터 `enp0s3` 의 SSH·DHCP, 이미 맺은 연결)뿐이다. 어댑터를 더하거나 이름이 바뀌어도 새 NIC 은 어떤 허용 규칙에도 걸리지 않으므로 그 NIC 의 넘기기·들어오기·나가기는 기본 차단(policy drop)에 걸린다. 새 NIC 으로 무언가를 열어야 할 때만 허용 줄을 더한다. 모의 확인: `bash scripts/multivm_sim.sh` 가 같은 NIC 이름의 gw 호스트 모의에 이 파일을 적용하고 새 NIC(enp0s16)까지 막힘을 probe 로 본다.
 
-판정 기록과 내부 확인서는 호스트의 암호화된 볼륨을 열고 `S_STORE`로 지정한 뒤 core를 기동한다. 실습 기본 폴더의 파일은 평문이다.
+판정 기록과 내부 확인서는 기본 `./secure/sealed_audit`에 봉인한다. 같은 호스트에서 봉인 열쇠에도 접근할 수 있으면 복호할 수 있다. 운영에서는 암호화된 볼륨을 열고 `S_STORE`로 지정한다. 기존 감사 저장소를 계속 읽으려면 기존 열쇠와 함께 기존 경로를 명시한다.

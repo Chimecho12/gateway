@@ -5,7 +5,7 @@
 # 사용: bash scripts/docker_check.sh            (Git Bash 또는 Linux, 비대화식)
 #       N2SF_KEEP_UP=1 bash scripts/docker_check.sh   검증 뒤 내리지 않고 남겨 둔다(화면 찍기용. 끝나면 bash scripts/docker_check.sh --down)
 # 상태는 저장소의 state/ 를 건드리지 않고 .run/docker_check/ 에 새로 만든다(N2SF_STATE_ROOT). 토큰·비밀번호·열쇠 값은 출력하지 않는다.
-# 정리는 이 저장소의 compose 프로젝트(n2sf-lab)만 한다. 다른 컨테이너·이미지·볼륨은 건드리지 않는다.
+# 전용 compose 프로젝트 n2sf-check 의 실행 표식이 일치할 때만 내린다.
 # 호스트 명령은 PYTHON(기본: .venv 가 있으면 그것, 없으면 python3), 컨테이너 안 명령은 python3 이다(R2-L4).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -17,41 +17,63 @@ export PYTHON
 PY="$PYTHON"
 WORK=.run/docker_check
 export N2SF_STATE_ROOT="./$WORK/state" S_STORE="./$WORK/audit"
-export COMPOSE_PROJECT_NAME=n2sf-lab
+export COMPOSE_PROJECT_NAME=n2sf-check
 DC="docker compose -f docker-compose.yml"
 FAIL=0
 T0=$(date +%s)
 step() { local name="$1" rc="$2"; if [ "$rc" -eq 0 ]; then echo "[통과] $name"; else echo "[실패] $name"; FAIL=$((FAIL+1)); fi; }
 elapsed() { echo "$(( $(date +%s) - T0 ))s"; }
 
-down() {
-  $DC down -v --remove-orphans >/dev/null 2>&1
-  rm -rf "$WORK"
+project_ids() {
+  docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" -q
 }
-if [ "${1:-}" = "--down" ]; then down; echo "n2sf-lab 을 내리고 $WORK 를 지웠다"; exit 0; fi
+down() {
+  local ids id marker
+  [ -s "$WORK/owner" ] || { echo "정리 거부: 실행 표식이 없다"; return 1; }
+  marker=$(cat "$WORK/owner")
+  export N2SF_CHECK_OWNER="$marker"
+  ids=$(project_ids) || return 1
+  for id in $ids; do
+    if [ "$(docker inspect -f '{{index .Config.Labels "n2sf.check.owner"}}' "$id")" != "$marker" ]; then
+      echo "정리 거부: 프로젝트에 실행 표식이 다른 컨테이너가 있다"
+      return 1
+    fi
+  done
+  $DC down >/dev/null 2>&1 && rm -rf "$WORK"
+}
+if [ "${1:-}" = "--down" ]; then
+  down || exit 1
+  echo "$COMPOSE_PROJECT_NAME 을 내리고 $WORK 를 지웠다"
+  exit 0
+fi
 
 cleanup() {
   if [ "${N2SF_KEEP_UP:-0}" = "1" ]; then
     echo "N2SF_KEEP_UP=1: 띄운 채로 둔다. 화면 http://127.0.0.1:8087/ui/admin/ , 내리기: bash scripts/docker_check.sh --down"
   else
-    down
-    left=$(docker ps -a --filter label=com.docker.compose.project=n2sf-lab -q | wc -l)
-    echo "정리: n2sf-lab 컨테이너 ${left// /}개 남음, $WORK 삭제"
+    down || return 1
+    left=$(project_ids | wc -l)
+    echo "정리: $COMPOSE_PROJECT_NAME 컨테이너 ${left// /}개 남음, $WORK 삭제"
   fi
 }
 
 echo "=== docker_check 시작 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo "[실패] Docker 엔진에 닿지 않는다"; echo "=== docker_check 결과 fail=1"; exit 1; }
-if [ -n "$(docker ps -a --filter label=com.docker.compose.project=n2sf-lab -q)" ]; then
-  echo "[실패] n2sf-lab 프로젝트가 이미 떠 있다(로컬·다른 검증과 동시에 띄우지 않는다). 먼저 내린다: docker compose down"
+if [ -n "$(project_ids)" ] || [ -e "$WORK" ]; then
+  echo "[실패] $COMPOSE_PROJECT_NAME 프로젝트나 검증 폴더가 이미 있다"
   echo "=== docker_check 결과 fail=1"; exit 1
 fi
 if curl -s -o /dev/null --max-time 2 http://127.0.0.1:8087/healthz; then
   echo "[실패] 127.0.0.1:8087 을 다른 프로세스가 쓰고 있다(local_up.sh 를 먼저 내린다)"
   echo "=== docker_check 결과 fail=1"; exit 1
 fi
+mkdir -p .run
+mkdir "$WORK" || exit 1
+N2SF_CHECK_OWNER=$("$PY" -c 'import uuid; print(uuid.uuid4().hex)') || exit 1
+export N2SF_CHECK_OWNER
+printf '%s\n' "$N2SF_CHECK_OWNER" > "$WORK/owner"
 trap cleanup EXIT
-rm -rf "$WORK"; mkdir -p "$WORK/audit"
+mkdir "$WORK/audit"
 
 # 1) 새 상태
 "$PY" -m lab.tools.provision --out "$WORK/state" >/dev/null; step "provision(새 상태 $WORK/state)" $?
@@ -99,7 +121,13 @@ docker exec "$CONTROL_ID" python3 -c "
 import os, sys
 sys.exit(0 if os.path.exists('/state/keys/resume_signing.json') and not os.path.exists('/state/keys/policy_signing.json') else 1)"
 step "control 은 재개 전용 열쇠만 가짐" $?
-ports=$(docker ps --filter label=com.docker.compose.project=n2sf-lab --format '{{.Ports}}' | grep -o '[0-9.]*:[0-9]*->' | sort -u | tr '\n' ' ')
+docker exec "$CONTROL_ID" python3 -c "
+from pathlib import Path
+assert not any(Path('/app', name).exists() for name in (
+    'testkit', 'lab/terminal', 'lab/tools/issuer.py', 'lab/tools/token.py', 'lab/tools/provision.py', 'lab/tools/bypass.py',
+))"
+step "서비스 이미지에 시험 도구·발급 도구 없음" $?
+ports=$(docker ps --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" --format '{{.Ports}}' | grep -o '[0-9.]*:[0-9]*->' | sort -u | tr '\n' ' ')
 [ "$ports" = "127.0.0.1:8087-> " ]; step "호스트에 연 포트는 127.0.0.1:8087 하나($ports)" $?
 docker exec "$CONTROL_ID" python3 -c "
 import socket, sys
@@ -113,17 +141,23 @@ for host, port in (('1.1.1.1', 443), ('8.8.8.8', 53)):
         s.close()"; step "control(관리망 internal)에서 외부로 나가지 못함" $?
 
 # 5) 회귀 22건
-out=$(bash scripts/suite.sh docker 2>&1); echo "$out" | tail -1 | sed 's/^/  /'
-echo "$out" | grep -q '^합계: 22 일치, 0 불일치$'; step "suite.sh docker 22건 ($(elapsed))" $?
+out=$(bash scripts/suite.sh docker 2>&1); rc=$?
+printf '%s\n' "$out" | awk '/^시나리오  결과$/{show=1} show' | sed 's/^/  /'
+grep -qx '합계: 22 일치, 0 불일치' <<< "$out" || rc=1
+step "suite.sh docker 22건 ($(elapsed))" "$rc"
 
 # 6) 공격·관제 15건
 export N2SF_ATTACK_RESULTS="$WORK/attacks.jsonl"
-out=$(bash scripts/attacks.sh docker 2>&1); echo "$out" | tail -1 | sed 's/^/  /'
-echo "$out" | grep -q '^합계: 15 일치, 0 불일치$'; step "attacks.sh docker 15건 ($(elapsed))" $?
+out=$(bash scripts/attacks.sh docker 2>&1); rc=$?
+printf '%s\n' "$out" | awk '/^시나리오  결과$/{show=1} show' | sed 's/^/  /'
+grep -qx '합계: 15 일치, 0 불일치' <<< "$out" || rc=1
+step "attacks.sh docker 15건 ($(elapsed))" "$rc"
 
 # 7) 경로 비교표
-out=$(N2SF_PATH_TABLE_OUT="$WORK/path_comparison.md" bash scripts/path_table.sh docker 2>&1); echo "$out" | tail -1 | sed 's/^/  /'
-echo "$out" | grep -q '^불일치 0 건$'; step "path_table.sh docker 불일치 0 ($(elapsed))" $?
+out=$(N2SF_PATH_TABLE_OUT="$WORK/path_comparison.md" bash scripts/path_table.sh docker 2>&1); rc=$?
+printf '%s\n' "$out" | sed -n '/^|/p; /^불일치 [0-9][0-9]* 건$/p'
+grep -qx '불일치 0 건' <<< "$out" || rc=1
+step "path_table.sh docker 불일치 0 ($(elapsed))" "$rc"
 
 # 8) 관리 화면과 판정 기록 API(관리자 토큰. 토큰은 표준 입력 헤더로만 curl 에 넘긴다)
 eval "$("$PY" -m lab.tools.token env --issuer-state "$WORK/state/issuer" --ttl 300)"

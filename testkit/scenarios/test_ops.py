@@ -1,6 +1,6 @@
 """운영·배포 지적(r2-dev-c) 시험.
 
-OP01~OP04 R2-M4 정책 발행 번호·상태 사슬·재개 열쇠 분리   OP05 R1-L2 단말 클레임 필수(N2SF_OIDC_REQUIRE_TID)
+OP01~OP04 R2-M4 정책 발행 번호·상태 사슬·재개 열쇠 분리   OP05 R1-L2 단말 클레임 필수
 OP06 R1-L4 API·화면 보안 헤더와 토큰 보관                     OP07~OP09 R2-M7 compose·이미지 하드닝, 관리망
 OP10 R2-M1·R1-L3 Keycloak 렐름·비밀번호 주입                  OP11 R1-L8 guard.nft 기본 차단
 OP12 R2-L4 docker 모드 컨테이너 명령                           OP13 VM 별 상태 나누기       OP14 관리망 TCP 중계
@@ -184,8 +184,6 @@ def test_op04_provision_separates_resume_key_and_policy_tool_raises_issue(tmp_pa
 
 def test_op05_require_terminal_blocks_tokens_without_the_terminal_claim():
     w = build_world()
-    core = w.pipeline.core
-    core.verifier.config = dataclasses.replace(core.verifier.config, require_terminal=True)
     client = ManifestClient(w.catalog, w.documents, w.user_keys["user-001"])
 
     def body(session):
@@ -197,24 +195,17 @@ def test_op05_require_terminal_blocks_tokens_without_the_terminal_claim():
         return RequestMeta(authorization=f"Bearer {token}", terminal_id=tid)
 
     assert w.pipeline.evaluate(body("sess-op05-0001"), meta(w.token(extra={"n2sf_tid": TEST_TERMINAL_ID}))).action == "PASS"
-    unbound = w.pipeline.evaluate(body("sess-op05-0002"), meta(w.token()))
+    unbound = w.pipeline.evaluate(body("sess-op05-0002"), meta(w.token(extra={"n2sf_tid": None})))
     assert unbound.action == "BLOCK" and unbound.codes == ["B-AUT"]
     other = w.pipeline.evaluate(body("sess-op05-0003"), meta(w.token(extra={"n2sf_tid": TEST_TERMINAL_ID}), "TERM-LAB-999"))
     assert other.codes == ["B-AUT"]
 
 
-def test_op05b_require_terminal_is_off_by_default_and_only_core_reads_it():
-    from lab import config
-    from lab.services import runtime
-
-    assert config.OIDC_REQUIRE_TID is False or isinstance(config.OIDC_REQUIRE_TID, bool)
-    src = (ROOT / "lab" / "services" / "runtime.py").read_text(encoding="utf-8")
-    assert "require_terminal=config.OIDC_REQUIRE_TID" in src
-    assert "OIDC_REQUIRE_TID" not in (ROOT / "lab" / "services" / "control_app.py").read_text(encoding="utf-8")
-    compose = _yaml(ROOT / "docker-compose.yml")
-    assert "N2SF_OIDC_REQUIRE_TID" in compose["services"]["gateway_core"]["environment"]
-    assert "N2SF_OIDC_REQUIRE_TID" not in compose["services"]["control"]["environment"]
-    assert callable(runtime.oidc_config)
+def test_op05b_core_requires_terminal_header():
+    w = build_world()
+    req = ManifestClient(w.catalog, w.documents, w.user_keys["user-001"]).request("TPL-FREE-01", "sess-op05-0004")
+    meta = dataclasses.replace(w.pipeline.meta(), terminal_id=None)
+    assert w.pipeline.evaluate(req.free_text("짧게 요약해 주세요.").build(), meta).codes == ["B-AUT"]
 
 
 # OP06 보안 헤더(R1-L4) ----------------------------------------------------------------------------------
@@ -281,7 +272,7 @@ def test_op08_only_control_gate_publishes_and_only_on_loopback_and_mgmt_is_inter
 
 def test_op09_images_are_pinned_non_root_and_build_context_excludes_state_and_secrets():
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert re.search(r"^FROM python:3\.12-slim@sha256:[0-9a-f]{64}$", dockerfile, re.M)
+    assert re.search(r"^FROM python:3\.12-slim@sha256:[0-9a-f]{64} AS services$", dockerfile, re.M)
     assert re.search(r"^USER 10001:10001$", dockerfile, re.M)
     digest = re.search(r"@sha256:([0-9a-f]{64})", dockerfile).group(1)
     for other in ("Dockerfile.node", "deploy/vm/sim/Dockerfile.nettools"):

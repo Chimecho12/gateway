@@ -12,9 +12,8 @@ core 와 control 이 같은 검증기를 쓴다(NFR-MAI-02). backend/gateway/cor
   http 주소(예: http://keycloak:8080)는 명시 설정(N2SF_OIDC_JWKS_HTTP=1)과 고정 열쇠 지문(N2SF_OIDC_JWKS_PINS,
   RFC 7638 JWK 지문 SHA-256 base64url)이 모두 있을 때만 받는다. 지문을 주면 그 지문의 열쇠만 쓴다(R1-L9).
 - 역할 클레임 위치 기본값은 Keycloak 의 realm_access.roles 다.
-- 단말 결속(R1-L2): 토큰에 n2sf_tid 클레임이 있으면 Principal.terminal 로 돌려준다. core 는 요청의 단말 ID 헤더가
-  이 값과 다르면 B-AUT 로 막는다. 클레임이 없는 토큰이면 단말 ID 는 자기 신고 값으로 기록한다.
-  require_terminal(N2SF_OIDC_REQUIRE_TID=1, core 만)이면 클레임이 없는 토큰과 단말 ID 헤더가 없는 요청도 B-AUT 다.
+- 실습 발급자와 Keycloak 은 access token 의 typ=Bearer, azp=허용 클라이언트를 함께 검증한다.
+- core 의 verify_terminal 은 n2sf_tid 클레임과 단말 ID 헤더가 모두 있고 같을 때만 인증한다.
 """
 from __future__ import annotations
 
@@ -48,7 +47,7 @@ class OidcConfig:
     role_claim: str = "realm_access.roles"
     jwks_pins: tuple[str, ...] = ()
     jwks_allow_http: bool = False
-    require_terminal: bool = False  # core 만: 사용자 토큰에 n2sf_tid 가 없거나 단말 ID 헤더와 다르면 B-AUT(R1-L2)
+    authorized_party: str = "n2sf-terminal"
 
 
 class AuthError(Exception):
@@ -144,7 +143,7 @@ class TokenVerifier:
     def _signing_key(self, token: str) -> jwt.PyJWK:
         header = jwt.get_unverified_header(token)
         alg, kid = header.get("alg"), header.get("kid")
-        if alg not in self.config.algorithms or not isinstance(kid, str):
+        if alg not in self.config.algorithms or not isinstance(kid, str) or header.get("typ") != "JWT":
             raise AuthError("invalid")
         key = self._find(kid) or (self._find(kid, refresh=True) if self._fetcher is not None else None)
         if key is None or (key.algorithm_name and key.algorithm_name != alg):
@@ -172,6 +171,8 @@ class TokenVerifier:
             raise
         except (jwt.PyJWTError, ValueError, TypeError, KeyError) as exc:
             raise AuthError("invalid") from exc
+        if claims.get("typ") != "Bearer" or claims.get("azp") != self.config.authorized_party:
+            raise AuthError("invalid")
         roles = self._roles(claims)
         allowed_roles = self.config.allowed_roles if required_roles is None else required_roles
         allowed = [r for r in roles if r in allowed_roles]
@@ -181,6 +182,12 @@ class TokenVerifier:
         if terminal is not None and (not isinstance(terminal, str) or not 0 < len(terminal) <= 128):
             raise AuthError("invalid")
         return Principal(claims["sub"], allowed[0], tuple(roles), terminal)
+
+    def verify_terminal(self, authorization: str | None, terminal_id: str | None) -> Principal:
+        principal = self.verify(authorization)
+        if principal.terminal is None or principal.terminal != terminal_id:
+            raise AuthError("terminal")
+        return principal
 
     def _roles(self, claims: dict) -> list[str]:
         node: object = claims

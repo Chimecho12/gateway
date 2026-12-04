@@ -103,7 +103,7 @@ def summarize(path: str, cuts: list[Cut], replies: list[dict]) -> dict:
     if path != "plain" and node_inst:
         note = f"2판 기준이 집계한 노드 노출 필드: {', '.join(fields)}."
     elif path != "plain" and fields_prev:
-        note = f"이전 기준(1판)만 센 필드: {', '.join(fields_prev)}(2판은 모든 기관이 같은 값인 공용 경계 키 ID 와 운반 헤더 자체를 세지 않는다)."
+        note = f"이전 기준(1판)만 센 필드: {', '.join(fields_prev)}. 실습 라이브 N=1. 공용 키 ID의 가림은 같은 설정을 쓰는 N≥2에 한한다."
     if path == "plain":
         note = "경로 ①은 비교용 실험 정책(transport.mode = plain_allowed)에서만 나간다."
     return {
@@ -217,7 +217,8 @@ def o01_markdown(d: dict) -> list[str]:
     return ["# O01 누가 무엇을 봤나(경로 ①②③)", "", f"> {report.BANNER}", "",
             f"`python -m testkit.observation.live` 가 만든다. 경로마다 정상 요청 {d['requests_per_path']}건을 보내고, 릴레이·노드가 남긴 시험 관측 기록 중 그 요청이 만든 것만 셌다.",
             "기록에는 본문·필드 값이 없고 해시와 필드 이름만 있다.",
-            f"판정은 관측 기준 {edition}판(고정일 {d['fixed_at']}, criteria.md)으로 했다. '이전 기준' 열은 같은 기록을 1판(고정일 {d.get('previous_fixed_at', '-')})으로 센 노드 기관 식별 필드와 그 기준의 판정이다(판정에는 쓰지 않는다).",
+            f"판정은 관측 기준 {edition}판(고정일 {d['fixed_at']}, criteria.md)으로 했다. 1판의 ③ 미충족을 확인한 뒤 기관 식별의 정의를 바꿨다. "
+            "'이전 기준' 열은 같은 기록을 1판으로 집계한 판정이다.",
             "경로 ③ 은 기본 구성(외부용 확인서 v2, 공용 경계 키 서명)으로 보냈다.", "",
             *report.table(["경로", "릴레이", "릴레이 Content-Type", "노드", "노드 연결 계층 식별", "기대", "판정(2판)", "이전 기준(1판)", "비고"], rows), "",
             "주장 수위: 조건 C1~C4 아래에서의 결과다. 공용 경계 키는 승인된 기관 수(익명 집합 N)만큼만 가리며, 클라이언트 익명 인증(Privacy Pass 등)은 범위 밖이다."]

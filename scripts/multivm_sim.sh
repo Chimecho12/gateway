@@ -68,7 +68,7 @@ rm -rf "$WORK"
 "$PY" -m lab.tools.provision --out "$WORK/master" >/dev/null; step "provision(관리 PC 역할 master)" $?
 "$PY" -m lab.tools.vm_state split --master "$WORK/master" --out "$WORK/vms" >/dev/null; step "VM 별 상태 나누기(lab.tools.vm_state split)" $?
 "$PY" -m lab.tools.vm_state check --root "$WORK/vms" | sed 's/^/  /'; step "VM 마다 자기 열쇠만, 다른 VM·관리 PC 열쇠 없음" "${PIPESTATUS[0]}"
-mkdir -p "$WORK/secure_gw"  # gw 원문 저장소(S_STORE) 자리. 실제 VM 의 ./secure/s_plain 처럼 상태 폴더 밖
+mkdir -p "$WORK/secure_gw"  # 실제 VM 의 ./secure/sealed_audit 처럼 상태 폴더 밖
 
 # 2) VM 사이 망(원래 대역·고정 IP)과 VM 프로젝트 기동(네 VM 을 함께)
 nbad=0
@@ -84,11 +84,12 @@ step "VM 사이 망 만들기(internal 브리지 pub·ext·cloud·mgmt, guard �
 ( docker compose -f docker-compose.yml build >/dev/null 2>&1; echo $? > "$WORK/build_app.rc" ) &
 ( $GUARD build >/dev/null 2>&1; echo $? > "$WORK/build_guard.rc" ) &
 wait
-step "앱 이미지 n2sf-lab:local(캐시)" "$(cat "$WORK/build_app.rc")"
+step "서비스·실습 이미지 빌드" "$(cat "$WORK/build_app.rc")"
 step "모의 도구 이미지 n2sf-nettools:local(캐시)" "$(cat "$WORK/build_guard.rc")"
 for vm in $VMS; do ( $(vmdc "$vm") up -d --wait --wait-timeout 240 >/dev/null 2>&1; echo $? > "$WORK/up_$vm.rc" ) & done
 wait
 for vm in $VMS; do step "VM 모의 n2sf-sim-$vm 기동" "$(cat "$WORK/up_$vm.rc" 2>/dev/null || echo 1)"; done
+if [ "$FAIL" -ne 0 ]; then echo "=== multivm_sim 결과 fail=$FAIL"; exit 1; fi
 for vm in $VMS; do load_ids "$vm"; echo "  $vm: $(for k in "${!CID[@]}"; do [ "${k%%/*}" = "$vm" ] && echo "${k#*/}"; done | sort | tr '\n' ' ')"; done
 echo "  기동까지 $(elapsed)"
 # gw 호스트 모의는 앱 경로와 무관하므로(앱 컨테이너에 그쪽 경로가 없다) 회귀 22건과 함께 미리 띄워 둔다. guard 는 6) 에서 적용
@@ -105,6 +106,7 @@ for vm in $VMS; do
   done
 done
 step "VM 프로젝트마다 자기 상태 폴더만 마운트" $mbad
+key_jobs=()
 for vm in $VMS; do
   for c in $(for k in "${!CID[@]}"; do [ "${k%%/*}" = "$vm" ] && echo "${CID[$k]}"; done); do
     ( docker exec "$c" python3 -c "
@@ -114,9 +116,10 @@ names = {'policy_signing.json', 'issuer_key.json'} | {
   'relay': {'store_key.json', 'ohttp_private.json', 'user-001.json', 'resume_signing.json', 'evidence_signing.json'},
   'node': {'store_key.json', 'user-001.json', 'resume_signing.json', 'inst_cert_signing.json'}}['$vm']
 print(sum(1 for d, _, fs in os.walk('/state') for f in fs if f in names))" > "$WORK/key_$c" 2>/dev/null ) &
+    key_jobs+=("$!")
   done
 done
-wait
+for pid in "${key_jobs[@]}"; do wait "$pid"; done
 kbad=0
 for f in "$WORK"/key_*; do [ "$(cat "$f")" = 0 ] || { echo "  다른 VM 의 열쇠 이름이 보이는 컨테이너: ${f##*key_}"; kbad=1; }; done
 step "컨테이너 안(/state)에 다른 VM·관리 PC 의 열쇠 없음($(ls "$WORK"/key_* | wc -l)개 컨테이너)" $kbad
@@ -133,8 +136,10 @@ pm "$NODE_ID" "node(외부 AI) → egress·core·dlp·pathmon 막힘" 10.20.1.10
 # 5) 모의 위 회귀 22건(관리 PC 의 발급자·정책 열쇠로 토큰·정책 판을 만들고, gw 의 운영 중 정책 폴더에 넣는다)
 out=$(N2SF_STATE_ROOT="$WORK/master" N2SF_POLICY_LIVE_DIR="$WORK/vms/gw/policy_live" \
   N2SF_DC_TERM="$(vmdc term)" N2SF_DC_RELAY="$(vmdc relay)" N2SF_DC_NODE="$(vmdc node)" bash scripts/suite.sh docker 2>&1)
+rc=$?
 echo "$out" | tail -1 | sed 's/^/  /'
-echo "$out" | grep -q '^합계: 22 일치, 0 불일치$'; step "모의 위 suite.sh docker 22/22 ($(elapsed))" $?
+grep -qx '합계: 22 일치, 0 불일치' <<< "$out" || rc=1
+step "모의 위 suite.sh docker 22건 ($(elapsed))" "$rc"
 
 # 6) guard.nft: 문법 검사와 gw 호스트 모의(gwhost)에 실제 적용. 규칙 파일은 저장소의 것을 표준 입력으로 넘긴다
 wait "$GUARD_UP"; step "gw 호스트 모의(n2sf-sim-guard: gwhost·상대들) 기동" "$(cat "$WORK/up_guard.rc" 2>/dev/null || echo 1)"
@@ -171,7 +176,7 @@ gp mgmtpeer "허용: 관리망(관리 PC 자리) → control 192.168.60.10:8087"
   eval "$("$PY" -m lab.tools.token env --issuer-state "$WORK/master/issuer" --ttl 120)"  # 호스트(관리 PC)에서 발급
   docker exec -e N2SF_TOKEN -e N2SF_TOKEN_EXPERIMENTER "$TERM_ID" python3 -m lab.terminal.run A01 >/dev/null 2>&1
 )
-step "허용: 단말 → gw → relay → node 응용 경로 A01 PASS(guard 적용 중)" $?
+step "응용 경로 별도 확인: 단말 → gw → relay → node A01 PASS" $?
 echo "  -- 적용 뒤: 금지 흐름"
 gp pubpeer "금지: 업무망 → 외부망·NAT 직행(gw 호스트 넘기기), 업무망 → gw 호스트 22" 10.20.1.50=막힘 10.0.2.2=막힘 10.10.1.254:22=막힘
 gp extpeer "금지: 외부망 → 경계 내부 dlp·pathmon·zone_b 직행, 외부망 → gw 호스트 22" "$DLP_IP=막힘" "$PM_IP=막힘" 10.50.1.50=막힘 10.20.1.254:22=막힘

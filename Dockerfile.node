@@ -11,8 +11,9 @@ RUN pip install --no-cache-dir -r requirements.txt \
  && pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-node.txt
 COPY backend ./backend
 COPY config ./config
-COPY lab ./lab
-COPY testkit ./testkit
-COPY pyproject.toml .
+COPY lab/__init__.py lab/config.py lab/store.py ./lab/
+COPY lab/models/*.weights.json ./lab/models/
+COPY lab/services ./lab/services
+COPY lab/tools/__init__.py lab/tools/healthcheck.py lab/tools/ctl.py ./lab/tools/
 RUN useradd --system --uid 10001 --no-create-home n2sf
 USER 10001

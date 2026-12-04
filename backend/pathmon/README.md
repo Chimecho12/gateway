@@ -1,6 +1,6 @@
 # pathmon — 경로 관제(8086, 경계 VM 내부망 zone_b)
 
-core·egress의 텔레메트리 이벤트 v1(`backend/common/telemetry.py`)을 받아 요청별·구간별·릴레이별·목적지별로 모으고, 경로 위험 규칙(부록 11)을 판정한다. 각 발행자는 별도 키로 이벤트를 인증한다. PC02 정지는 core의 반입 차단 이벤트에만 적용된다. 이벤트에는 기관 HMAC 참조값만 담는다.
+core·egress의 텔레메트리 이벤트 v2(`backend/common/telemetry.py`)를 받아 요청별·구간별·릴레이별·목적지별로 모으고, 경로 위험 규칙(부록 11)을 판정한다. 각 발행자는 별도 키로 이벤트를 인증한다. 이벤트에는 기관 HMAC 참조값만 담는다.
 
 | 파일 | 내용 |
 |---|---|
@@ -12,7 +12,7 @@ core·egress의 텔레메트리 이벤트 v1(`backend/common/telemetry.py`)을 �
 | 규칙 | 구현 | 동작 |
 |---|---|---|
 | PC01 평문 격하 | 예 | B-PTH 이벤트를 규칙 적중으로 기록(이벤트·정책 판 포함). 차단 자체는 egress TransportGuard 가 이미 했다 |
-| PC02 처리 출처 위반 | 예 | 반입 판정 D-FNO 또는 D-DRF 1건이면 목적지 자동 정지(정책 `auto_rules.suspend_on` ∩ {D-FNO, D-DRF}). 상태 파일에 서명 없이 정지만 적는다. 이후 core 가 B-APV 로 차단한다. 재개는 제안만 남기고 control 에서 승인·서명해야 한다 |
+| PC02 처리 출처 위반 | 예 | 반입 판정 D-FNO 또는 D-DRF 1건이면 core가 관제 전송 전에 목적지를 정지한다(정책 `auto_rules.suspend_on`). pathmon은 받은 이벤트를 표시하고 재개를 제안한다. control의 승인과 재개 전용 서명이 있어야 다시 송신할 수 있다 |
 | PC03~PC09 | 아니오 | `state: not_implemented` 로 보인다 |
 
 자동 동작은 닫는 쪽(정지·차단)만 할 수 있다. `AutoAction` 은 여는 동작을 만들면 예외를 내고, 여는 동작(`ControlProposal`)은 적용하지 않은 제안으로만 남는다.

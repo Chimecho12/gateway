@@ -152,7 +152,16 @@ function O01Table({ paths }: { paths: O01Path[] }) {
         { key: "n", header: "노드", render: (p) => `${p.node.records}건, 기관 식별 필드 있음 ${p.node.inst_fields_present}건` },
         { key: "e", header: "기대", render: (p) => <span className="small">{p.expect}</span> },
         { key: "o", header: "관측", render: (p) => <span className="small">{p.observed}</span> },
-        { key: "v", header: "판정(2판)", render: (p) => <Judge v={p.verdict} /> },
+        {
+          key: "v",
+          header: "판정(2판)",
+          render: (p) => (
+            <>
+              <Judge v={p.verdict} />
+              {p.path === "ohttp" ? <div className="small muted">라이브 N=1 · 공용 키 ID 가림은 N≥2에서</div> : null}
+            </>
+          ),
+        },
         {
           key: "pv",
           header: "이전 기준(1판)",
@@ -190,6 +199,7 @@ function Cell({ r, name }: { r: WilsonResult | undefined; name: string }) {
         95% 신뢰구간 [{r.ci_low.toFixed(2)}, {r.ci_high.toFixed(2)}] · n = {r.n} · 우연 수준 1/N = {r.chance.toFixed(2)}
       </div>
       <div className="small muted">기대: {r.expect}</div>
+      {name === "O2" ? <div className="small muted">{CLAIMS.attribution}</div> : null}
       {r.inst_fields_seen_prev ? (
         <div className="small muted">
           노드가 본 기관 식별 필드 {r.inst_fields_seen?.length ?? 0}종(이전 기준 {r.inst_fields_seen_prev.length}종) · 노드 사전 확인 {r.node_accepted ?? "-"}
@@ -207,16 +217,16 @@ function Board({ e }: { e: NonNullable<ExperimentsView["results"]["fr_tst_05"]> 
         <div className="head" />
         <div className="head">처리 검증 없음</div>
         <div className="head">처리 검증 있음</div>
-        <div className="head">익명성 깨짐</div>
+        <div className="head">높은 귀속 정확도</div>
         <Cell r={c.H} name="H" />
         <Cell r={c.O1} name="O1" />
-        <div className="head">익명성 유지</div>
+        <div className="head">우연 수준 근처 (조건 C1~C4, N={e.institutions})</div>
         <Cell r={c.O0} name="O0" />
         <Cell r={c.O2} name="O2" />
       </div>
       <p className="small muted">
         귀속 정확도 a 는 노드 운영자가 노드에서 보이는 것(출발 주소, 캡슐 안 헤더, 확인서 필드 값, 중립 내용)만으로 요청을 보낸 기관을 맞힌 비율이다. 기관 {e.institutions}곳, 기관당 시험{" "}
-        {e.per_institution}건, 시드 {e.seed}. 판정 기준은 {e.fixed_at} 에 측정 전에 고정했다(docs/observation/criteria.md{e.criteria_edition ? ` ${e.criteria_edition}판` : ""}).
+        {e.per_institution}건, 시드 {e.seed}. 관측 기준 {e.criteria_edition ?? 1}판의 고정일은 {e.fixed_at}이다.
         {e.shared_boundary_kids ? ` O1·O2 의 기관들은 같은 공용 경계 키(${e.shared_boundary_kids.join(", ")})·같은 릴레이·같은 OHTTP 키 설정을 썼다.` : null}
       </p>
       <p className="small muted">{CLAIMS.anonymitySet}</p>

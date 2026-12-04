@@ -6,7 +6,7 @@
 # 사용: bash scripts/iam_check.sh   (비대화식. 상태는 .run/iam_check/ 에 새로 만들고 끝나면 지운다)
 # 비밀번호는 provision 이 만든 state/iam/keycloak.env 에서 읽어 표준 입력으로만 넘기고, 토큰은 셸 변수로만 둔다(화면·로그에 찍지 않음).
 # JWKS 는 경계 내부 http 라서 명시 설정(N2SF_OIDC_JWKS_HTTP=1)과 지문 고정(N2SF_OIDC_JWKS_PINS)으로만 받는다.
-# 지문은 기동한 Keycloak 에서 처음 본 서명 열쇠로 정한다(실습용 TOFU. 운영은 렐름 열쇠 지문을 따로 받아 고정).
+# N2SF_EXPECTED_JWKS_PINS 가 있으면 독립적으로 확보한 지문과 대조한다. 비워 두면 새 실습 렐름에서 읽은 지문을 쓴다.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONIOENCODING=utf-8 MSYS_NO_PATHCONV=1
@@ -52,7 +52,7 @@ docker run --rm --network none --entrypoint /bin/sh quay.io/keycloak/keycloak:26
 [ $? -eq 64 ]; step "비밀번호 주입 없는 Keycloak 기동 거부(종료 코드 64)" $?
 
 # 1) Keycloak 과 단말 먼저 띄워 서명 열쇠 지문을 얻는다
-$DC up -d keycloak terminal >/dev/null 2>&1; step "keycloak·terminal 기동" $?
+$DC up -d --build keycloak terminal >/dev/null 2>&1; step "keycloak·terminal 기동" $?
 pins=""
 KC_ID=$($DC ps -q keycloak); TERM_ID=$($DC ps -q terminal)
 for _ in $(seq 1 90); do
@@ -60,15 +60,21 @@ for _ in $(seq 1 90); do
   [ "$(docker inspect -f '{{.State.Running}}' "$KC_ID" 2>/dev/null)" = true ] || { docker logs --tail 3 "$KC_ID" 2>&1 | sed 's/^/  keycloak: /'; break; }
   sleep 2
 done
-[ -n "$pins" ]; step "Keycloak 렐름 준비와 서명 열쇠 지문 확인 ($(elapsed))" $?
+[ -n "$pins" ]; rc=$?
+step "Keycloak 렐름 준비와 서명 열쇠 지문 확인 ($(elapsed))" "$rc"
+if [ "$rc" -ne 0 ]; then echo "=== iam_check 결과 fail=$FAIL"; exit 1; fi
+if [ -n "${N2SF_EXPECTED_JWKS_PINS:-}" ]; then
+  [ "$pins" = "$N2SF_EXPECTED_JWKS_PINS" ] || { echo "[실패] 독립 설정 지문과 렐름 지문 불일치"; echo "=== iam_check 결과 fail=1"; exit 1; }
+  pins="$N2SF_EXPECTED_JWKS_PINS"
+fi
 export N2SF_OIDC_ISSUER=http://keycloak:8080/realms/n2sf N2SF_OIDC_AUDIENCE=n2sf-gateway N2SF_OIDC_ALGORITHMS=RS256 \
-  N2SF_OIDC_JWKS_URL=http://keycloak:8080/realms/n2sf/protocol/openid-connect/certs N2SF_OIDC_JWKS_HTTP=1 N2SF_OIDC_JWKS_PINS="$pins" \
-  N2SF_OIDC_REQUIRE_TID=1
+  N2SF_OIDC_JWKS_URL=http://keycloak:8080/realms/n2sf/protocol/openid-connect/certs N2SF_OIDC_JWKS_HTTP=1 N2SF_OIDC_JWKS_PINS="$pins"
 
 # 2) 나머지 서비스(core·control 이 Keycloak 을 발급자로)
-$DC up -d --wait --wait-timeout 240 >/dev/null 2>&1; step "서비스 기동(core·control 발급자 = Keycloak, 단말 클레임 필수) ($(elapsed))" $?
-docker exec "$($DC ps -q gateway_core)" python3 -c "import os,sys; sys.exit(0 if os.environ.get('N2SF_OIDC_ISSUER','').startswith('http://keycloak:8080/') and os.environ.get('N2SF_OIDC_REQUIRE_TID')=='1' else 1)"
-step "core 발급자 설정 확인" $?
+$DC up -d --build --wait --wait-timeout 240 >/dev/null 2>&1; rc=$?
+step "서비스 기동(core·control 발급자 = Keycloak, 단말 클레임 필수) ($(elapsed))" "$rc"
+if [ "$rc" -ne 0 ]; then echo "=== iam_check 결과 fail=$FAIL"; exit 1; fi
+CORE_ID=$($DC ps -q gateway_core)
 
 kc() { pw "$2" | docker exec -i "$TERM_ID" python3 -m lab.tools.kc_token token --user "$1" 2>/dev/null; }
 tokens() {
@@ -79,14 +85,16 @@ tokens() {
 tokens; step "단말 망 안에서 네 계정 토큰 받기(비밀번호는 표준 입력)" $?
 wrong=$(printf 'x%.0s' $(seq 1 20) | docker exec -i "$TERM_ID" python3 -m lab.tools.kc_token token --user lab-user >/dev/null 2>&1; echo $?)
 [ "$wrong" != 0 ]; step "틀린 비밀번호는 토큰을 받지 못함" $?
-"$PY" - "$T_USER" "$T_EXP" "$T_ADM" <<'EOF'
-import base64, json, sys
+N2SF_TOKEN="$T_USER" N2SF_TOKEN_EXPERIMENTER="$T_EXP" N2SF_TOKEN_ADMIN="$T_ADM" "$PY" - <<'EOF'
+import base64, json, os, sys
 def claims(t):
     p = t.split(".")[1]; return json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
-if not all(t.count(".") == 2 for t in sys.argv[1:4]):
+tokens = [os.environ[k] for k in ("N2SF_TOKEN", "N2SF_TOKEN_EXPERIMENTER", "N2SF_TOKEN_ADMIN")]
+if not all(t.count(".") == 2 for t in tokens):
     print("  토큰 없음"); sys.exit(1)
-u, e, a = (claims(t) for t in sys.argv[1:4])
+u, e, a = (claims(t) for t in tokens)
 ok = all("n2sf-gateway" in (c.get("aud") if isinstance(c.get("aud"), list) else [c.get("aud")]) for c in (u, e, a))
+ok &= all(c.get("typ") == "Bearer" and c.get("azp") == "n2sf-terminal" for c in (u, e, a))
 ok &= u.get("iss") == "http://keycloak:8080/realms/n2sf" and bool(u.get("sub"))
 ok &= "n2sf-user" in u["realm_access"]["roles"] and "n2sf-admin" not in u["realm_access"]["roles"]
 ok &= "n2sf-experimenter" in e["realm_access"]["roles"] and "n2sf-admin" in a["realm_access"]["roles"]
@@ -94,7 +102,23 @@ ok &= u.get("n2sf_tid") == "TERM-LAB-001" and e.get("n2sf_tid") == "TERM-LAB-001
 print("  토큰 클레임: aud n2sf-gateway, iss keycloak, 역할(user/experimenter/admin), n2sf_tid(사용자·실험자만) 확인" if ok else "  토큰 클레임 불일치")
 sys.exit(0 if ok else 1)
 EOF
-step "토큰 대상·역할·단말 클레임이 core·control 검증과 맞음" $?
+step "토큰 용도·클라이언트·대상·역할·단말 클레임 확인" $?
+printf '%s\n' "$T_USER" | docker exec -i "$CORE_ID" python3 -c '
+from dataclasses import replace
+import sys
+from backend.common.oidc import AuthError, TokenVerifier
+from lab import config
+from lab.services.runtime import oidc_config
+authorization = "Bearer " + sys.stdin.readline().strip()
+trusted = oidc_config(config.STATE_DIR)
+assert trusted.issuer == "http://keycloak:8080/realms/n2sf"
+TokenVerifier(trusted).verify_terminal(authorization, config.TERMINAL_ID)
+try:
+    TokenVerifier(replace(trusted, jwks_pins=("A" * 43,))).verify_terminal(authorization, config.TERMINAL_ID)
+except AuthError as exc:
+    sys.exit(0 if exc.reason == "invalid" else 1)
+sys.exit(1)'
+step "실제 서명 토큰이 맞는 지문으로 통과하고 다른 지문으로 거부됨" $?
 
 # 3) 게이트웨이 판정
 term() { docker exec -e N2SF_TOKEN -e N2SF_TOKEN_EXPERIMENTER "$TERM_ID" python3 "$@"; }
@@ -106,7 +130,7 @@ r=$(probe --no-token); echo "  토큰 없음: $r"; has "$r" BLOCK B-AUT; step "�
 r=$(probe --tamper); echo "  변조 토큰: $r"; has "$r" BLOCK B-AUT; step "변조 토큰 B-AUT" $?
 r=$(probe --terminal-id TERM-LAB-001); has "$r" PASS PASS; step "단말 결속: 토큰 n2sf_tid 와 같은 단말 PASS(R1-L2)" $?
 r=$(probe --terminal-id TERM-LAB-999); echo "  다른 단말: $r"; has "$r" BLOCK B-AUT; step "단말 결속: 다른 단말 ID B-AUT(R1-L2)" $?
-r=$(N2SF_TOKEN="$T_ADM" probe); echo "  단말 클레임 없는 토큰: $r"; has "$r" BLOCK B-AUT; step "단말 클레임 없는 토큰 B-AUT(N2SF_OIDC_REQUIRE_TID=1)" $?
+r=$(N2SF_TOKEN="$T_ADM" probe); echo "  단말 클레임 없는 토큰: $r"; has "$r" BLOCK B-AUT; step "단말 클레임 없는 토큰 B-AUT" $?
 
 # 4) 관리 API(control, 127.0.0.1:8087). 토큰은 표준 입력 헤더로만
 api() { printf 'authorization: Bearer %s\n' "$1" | curl -s -o "$WORK/api.json" -w '%{http_code}' --max-time 10 -H @- "${@:3}" "$CTL$2"; }

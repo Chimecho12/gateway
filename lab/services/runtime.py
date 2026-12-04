@@ -83,8 +83,8 @@ def _csv(value: str) -> tuple[str, ...]:
     return tuple(v.strip() for v in value.split(",") if v.strip())
 
 
-def oidc_config(state: Path, *, require_terminal: bool = False) -> OidcConfig:
-    """환경 변수가 있으면 그것(실제 Keycloak), 없으면 provision 이 쓴 시험 발급자 값. require_terminal 은 core 만 켠다."""
+def oidc_config(state: Path) -> OidcConfig:
+    """환경 변수가 있으면 그것(실제 Keycloak), 없으면 provision 이 쓴 시험 발급자 값."""
     local = read_json(state / "oidc" / "config.json")
     jwks_url = config.OIDC_JWKS_URL or None
     return OidcConfig(
@@ -96,7 +96,6 @@ def oidc_config(state: Path, *, require_terminal: bool = False) -> OidcConfig:
         jwks=None if jwks_url else read_json(state / "oidc" / "jwks.json"),
         jwks_pins=_csv(config.OIDC_JWKS_PINS),
         jwks_allow_http=config.OIDC_JWKS_HTTP,
-        require_terminal=require_terminal,
     )
 
 
@@ -131,7 +130,7 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
         issuer=CertificateIssuer(load_signing_key(state / "keys" / "inst_cert_signing.json"), refs,
                                  boundary_key=load_signing_key(state / "keys" / config.SHARED_BOUNDARY_KEY_FILE)),
         refs=refs,
-        verifier=TokenVerifier(oidc_config(state, require_terminal=config.OIDC_REQUIRE_TID)),
+        verifier=TokenVerifier(oidc_config(state)),
         importer=ImportJudge(load_ring(state / "rings" / "nodes.json"), NonceLedger(ledger=ledger("import-nonce", xcert.TIME_QUANTUM))),
         telemetry=telemetry,
         store=store,

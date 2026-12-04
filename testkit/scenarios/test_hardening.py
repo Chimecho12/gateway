@@ -25,6 +25,7 @@ import importlib
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import time
@@ -333,7 +334,7 @@ def test_ht05_store_files_hold_no_plaintext_and_need_the_key(tmp_path):
         assert needle not in raw, needle
     for line in raw.splitlines():
         row = json.loads(line)
-        assert set(row) == {"store_version", "kid", "n", "c"} and row["store_version"] == "2"
+        assert set(row) == {"store_version", "kid", "n", "c", "seq", "prev"} and row["store_version"] == "3"
     # 열쇠가 있으면 다시 열어 색인한다
     again = VerdictStore(tmp_path, key)
     assert again.get(refs[0])["request_ref"] == refs[0] and len(again.query(limit=10)) == 3
@@ -346,18 +347,28 @@ def test_ht05_store_files_hold_no_plaintext_and_need_the_key(tmp_path):
         VerdictStore(tmp_path, StoreKey(key.kid, secrets.token_bytes(32)))
 
 
-def test_ht05b_legacy_plaintext_rows_stay_readable_and_new_rows_are_sealed(tmp_path):
+@pytest.mark.parametrize("legacy_version", ["1", "2"])
+def test_ht05b_legacy_rows_stay_readable_and_new_rows_are_chained(tmp_path, legacy_version):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     w, outs, _ = _world_with_records(tmp_path / "src")
     record = outs[0].record
+    key = StoreKey.generate()
+    row = record
+    if legacy_version == "2":
+        nonce = secrets.token_bytes(12)
+        ciphertext = AESGCM(key.key).encrypt(nonce, json.dumps(record).encode(), f"n2sf-store:2:verdict:{key.kid}".encode())
+        row = {"store_version": "2", "kid": key.kid, "n": base64.b64encode(nonce).decode(), "c": base64.b64encode(ciphertext).decode()}
     legacy = tmp_path / "legacy"
     legacy.mkdir()
-    (legacy / "audit.jsonl").write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
-    store = VerdictStore(legacy, StoreKey.generate())
+    (legacy / "audit.jsonl").write_bytes((json.dumps(row, ensure_ascii=False) + "\n").encode())
+    store = VerdictStore(legacy, key)
     assert store.get(record["request_ref"]) == record
     store.append(outs[1].record)
     lines = (legacy / "audit.jsonl").read_text(encoding="utf-8").splitlines()
-    assert json.loads(lines[0]) == record and json.loads(lines[1])["store_version"] == "2"
-    assert [r["request_ref"] for r in store.query(limit=5)] == [outs[1].record["request_ref"], record["request_ref"]]
+    assert json.loads(lines[0]) == row and json.loads(lines[1])["store_version"] == "3"
+    reopened = VerdictStore(legacy, key)
+    assert [r["request_ref"] for r in reopened.query(limit=5)] == [outs[1].record["request_ref"], record["request_ref"]]
 
 
 def test_ht05c_index_reads_only_picked_lines_and_rotates_by_size(tmp_path, monkeypatch):
@@ -379,12 +390,13 @@ def test_ht05c_index_reads_only_picked_lines_and_rotates_by_size(tmp_path, monke
     assert reopened.stats()["indexed"] == 3 and reopened.stats()["segments"] == 3
 
 
-def test_ht05d_truncated_last_line_is_skipped_but_tampered_line_refuses(tmp_path):
+def test_ht05d_truncated_or_tampered_line_refuses(tmp_path):
     w, outs, _ = _world_with_records(tmp_path)
     key = w.store._key
     path = tmp_path / "audit.jsonl"
     path.write_text(path.read_text(encoding="utf-8") + '{"store_version":"2","kid":', encoding="utf-8")
-    assert VerdictStore(tmp_path, key).stats()["indexed"] == 3
+    with pytest.raises(SealedError):
+        VerdictStore(tmp_path, key)
     lines = path.read_text(encoding="utf-8").splitlines()
     row = json.loads(lines[0])
     ct = bytearray(base64.b64decode(row["c"]))
@@ -393,6 +405,16 @@ def test_ht05d_truncated_last_line_is_skipped_but_tampered_line_refuses(tmp_path
     path.write_text("\n".join([json.dumps(row), *lines[1:3]]) + "\n", encoding="utf-8")
     with pytest.raises(SealedError):
         VerdictStore(tmp_path, key)
+
+
+@pytest.mark.parametrize("order", [(0, 2), (1, 0, 2), (0, 1), ()])
+def test_ht05e_detects_removed_or_reordered_rows(tmp_path, order):
+    w, _, _ = _world_with_records(tmp_path)
+    path = tmp_path / "certificates.jsonl"
+    rows = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(rows[i] for i in order))
+    with pytest.raises(SealedError):
+        VerdictStore(tmp_path, w.store._key)
 
 
 # HT06 재시작 뒤 재전송 -------------------------------------------------------------
@@ -502,24 +524,27 @@ def test_ht07_envelope_replay_stale_and_tampering_are_refused(monkeypatch):
 def test_ht08_delegation_assertion_is_short_lived_single_use_and_key_bound():
     key = SigningKey.generate(delegation.KEY_ID)
     verifier = delegation.DelegationVerifier(KeyRing([key.verify_key()]), ReplayLedger())
-    header = delegation.issue(key, "ab" * 8)
-    assert verifier.verify(header)["sub_ref"] == "ab" * 8
+    target = b"/v1/verdicts?limit=20"
+    header = delegation.issue(key, "ab" * 8, target)
+    with pytest.raises(delegation.DelegationError, match="target"):
+        verifier.verify(header, b"/v1/verdicts?limit=200")
+    assert verifier.verify(header, target)["sub_ref"] == "ab" * 8
     cases = {
         "missing": None,
         "replay": header,
-        "expired": delegation.issue(key, "ab" * 8, now=time.time() - 120),
-        "signature": delegation.issue(SigningKey.generate(delegation.KEY_ID), "ab" * 8),
-        "scope": delegation.issue(key, "ab" * 8, scope="approvals:write"),
+        "expired": delegation.issue(key, "ab" * 8, target, now=time.time() - 120),
+        "signature": delegation.issue(SigningKey.generate(delegation.KEY_ID), "ab" * 8, target),
+        "scope": delegation.issue(key, "ab" * 8, target, scope="approvals:write"),
         "format": "not-base64-json",
     }
     for reason, value in cases.items():
         with pytest.raises(delegation.DelegationError) as e:
-            verifier.verify(value)
+            verifier.verify(value, target)
         assert e.value.reason == reason, (reason, e.value.reason)
     with pytest.raises(ValueError):
-        delegation.issue(key, "user-001")  # 원값은 넣지 못한다(HMAC 참조값만)
+        delegation.issue(key, "user-001", target)
     with pytest.raises(ValueError):
-        delegation.issue(key, "ab" * 8, ttl=delegation.MAX_TTL + 1)
+        delegation.issue(key, "ab" * 8, target, ttl=delegation.MAX_TTL + 1)
 
 
 def test_ht08b_control_never_forwards_the_admin_token_to_core(state, monkeypatch, tmp_path):
@@ -545,7 +570,7 @@ def test_ht08b_control_never_forwards_the_admin_token_to_core(state, monkeypatch
     assert {k.lower() for k in sent} == {delegation.HEADER}
     assert all(token not in v for v in sent.values()) and "admin-001" not in json.dumps(sent)
     ring = load_ring(state / "core" / "rings" / delegation.RING_FILE)
-    claim = delegation.DelegationVerifier(ring, ReplayLedger()).verify(sent[delegation.HEADER])
+    claim = delegation.DelegationVerifier(ring, ReplayLedger()).verify(sent[delegation.HEADER], b"/v1/verdicts")
     assert claim["scope"] == delegation.SCOPE_VERDICTS and claim["exp"] - claim["iat"] <= delegation.TTL
 
 
@@ -643,6 +668,33 @@ def test_ht10b_urgent_send_retries_briefly_then_counts_the_drop(monkeypatch):
     assert tel.stats()["dropped_by_reason"]["urgent_failed"] == 1 and tel.urgent_sent == 0
 
 
+def test_ht10c_core_suspends_before_telemetry_even_if_pathmon_is_down(tmp_path, monkeypatch):
+    status = tmp_path / "policy_status.json"
+    checked = []
+    with socket.socket() as offline:
+        offline.bind(("127.0.0.1", 0))  # 포트는 예약하고 수신은 하지 않는다.
+        port = offline.getsockname()[1]
+        tel = TelemetryEmitter(f"http://127.0.0.1:{port}", "core", key=secrets.token_bytes(32))
+        monkeypatch.setattr(tel, "_ensure_worker", lambda: None)
+        w = build_world(status_path=status, telemetry=tel)
+        post = tel._post
+
+        def check_then_post(client, event):
+            assert read_status(status)[-1]["by"] == "core:PC02"
+            result = post(client, event)
+            checked.append(result)
+            return result
+
+        monkeypatch.setattr(tel, "_post", check_then_post)
+        out = send(w, _client(w), RuntimeSender(w, "model_swap"), "sess-ht10-0002")
+    assert out.codes == ["D-DRF"] and out.content is None
+    assert checked == ["network"] * telemetry_mod.URGENT_ATTEMPTS
+    assert tel.stats()["dropped_by_reason"]["urgent_failed"] == 1
+    assert send(w, _client(w), RuntimeSender(w), "sess-ht10-0003").codes == ["B-APV"]
+    restarted = build_world(status_path=status)
+    assert send(restarted, _client(restarted), RuntimeSender(restarted), "sess-ht10-0004").codes == ["B-APV"]
+
+
 # HT11 세션 하한 --------------------------------------------------------------------
 
 
@@ -698,8 +750,15 @@ def test_ht12_terminal_header_must_match_the_token_claim():
     assert bad.action == "BLOCK" and bad.codes == ["B-AUT"]
     weird = w.pipeline.evaluate(_body(w, "sess-ht12-0003"), meta(w.token(extra={"n2sf_tid": ["x"]})))
     assert weird.codes == ["B-AUT"]
-    unbound = w.pipeline.evaluate(_body(w, "sess-ht12-0004"))
-    assert unbound.action == "PASS" and any("자기 신고" in (s.note or "") for s in unbound.stages)
+    unbound = w.pipeline.evaluate(_body(w, "sess-ht12-0004"), meta(w.token(extra={"n2sf_tid": None})))
+    assert unbound.codes == ["B-AUT"]
+
+
+@pytest.mark.parametrize("claims", [{"typ": "ID"}, {"typ": None}, {"azp": "other-client"}, {"azp": None}])
+def test_ht12b_signed_non_access_or_other_client_token_is_blocked(claims):
+    w = build_world()
+    meta = w.pipeline.meta(extra=claims)
+    assert w.pipeline.evaluate(_body(w, "sess-ht12-0005"), meta).codes == ["B-AUT"]
 
 
 # HT13 JWKS -----------------------------------------------------------------------
@@ -814,6 +873,16 @@ def test_ht14e_host_token_tool_mints_role_tokens_bound_to_the_terminal(state):
     assert user["sub"] == "user-001" and user["n2sf_tid"] == config.TERMINAL_ID and "n2sf-user" in user["realm_access"]["roles"]
     admin = claims(token_tool.mint_kind(private, "admin"))
     assert "n2sf_tid" not in admin and "n2sf-admin" in admin["realm_access"]["roles"]
+
+
+def test_ht14f_host_issuer_cli_binds_user_tokens(state, capsys, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["issuer", "token", "--state", str(state / "issuer"), "--terminal-id", TEST_TERMINAL_ID])
+    issuer.main()
+    token = capsys.readouterr().out.strip()
+    from lab.services.runtime import oidc_config
+
+    verifier = oidc_mod.TokenVerifier(oidc_config(state / "core"))
+    assert verifier.verify_terminal(f"Bearer {token}", TEST_TERMINAL_ID).terminal == TEST_TERMINAL_ID
 
 
 # HT15 정책 서명 용도와 잠금 ----------------------------------------------------------

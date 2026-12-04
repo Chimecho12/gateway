@@ -24,7 +24,8 @@ name: n2sf-lab
 
 x-app: &app
   image: n2sf-lab:local
-  build: {context: ., dockerfile: Dockerfile}  # docker compose build 한 번으로 모든 앱 서비스가 같은 이미지를 쓴다
+  build: {context: ., dockerfile: Dockerfile, target: runtime}
+  labels: {n2sf.check.owner: "${N2SF_CHECK_OWNER:-}"}
   working_dir: /app
   user: "10001:10001"
   read_only: true
@@ -51,6 +52,8 @@ x-oidc: &oidc
 services:
   terminal:
     <<: *app
+    image: n2sf-terminal:local
+    build: {context: ., dockerfile: Dockerfile, target: terminal}
     command: ["sleep", "infinity"]
     volumes: ["${N2SF_STATE_ROOT:-./state}/terminal:/state:ro"]  # 발급자 열쇠 없음. 토큰은 실행 때 환경 변수로만(R2-H1)
     networks: [zone_a]
@@ -64,12 +67,11 @@ services:
       N2SF_PATHMON_URL: "${N2SF_PATHMON_URL:-http://pathmon:8086}"
       N2SF_POLICY_LIVE_DIR: /policy
       N2SF_OIDC_ALLOWED_ROLES: "${N2SF_OIDC_ALLOWED_ROLES:-}"
-      N2SF_OIDC_REQUIRE_TID: "${N2SF_OIDC_REQUIRE_TID:-0}"  # 1 이면 사용자 토큰의 단말 클레임 필수(R1-L2, iam 프로필에서 켬)
       N2SF_RUNTIME_DIR: /data/runtime
     volumes:
       - "${N2SF_STATE_ROOT:-./state}/core:/state:ro"
-      - "${N2SF_STATE_ROOT:-./state}/policy_live:/policy:ro"
-      - "${S_STORE:-./secure/s_plain}:/data/audit"  # 판정 기록·확인서 보관(줄마다 AES-256-GCM 봉인, 호스트 암호화 볼륨 권장)
+      - "${N2SF_STATE_ROOT:-./state}/policy_live:/policy"  # PC02 정지를 core 가 직접 기록한다. 서명된 재개만 유효하다.
+      - "${S_STORE:-./secure/sealed_audit}:/data/audit"
       - "${N2SF_STATE_ROOT:-./state}/runtime/core:/data/runtime"
     healthcheck: {<<: *health, test: ["CMD", "python", "-m", "lab.tools.healthcheck", "8080"]}
     networks: [zone_a, zone_b]
@@ -131,6 +133,8 @@ services:
 
   relay:
     <<: *app
+    image: "${N2SF_RELAY_IMAGE:-n2sf-relay-test:local}"
+    build: {context: ., dockerfile: Dockerfile, target: "${N2SF_RELAY_TARGET:-relay-test}"}
     command: ["python", "-m", "uvicorn", "lab.services.relay_app:app", "--host", "0.0.0.0", "--port", "8082", "--log-level", "warning"]
     environment: {N2SF_OBS_DIR: /obs, N2SF_OBSERVER_ID: relay-lab-1}
     volumes: ["${N2SF_STATE_ROOT:-./state}/relay:/state:ro", "${N2SF_STATE_ROOT:-./state}/obs:/obs"]

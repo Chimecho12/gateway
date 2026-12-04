@@ -25,7 +25,7 @@ n2sf-lab/
     dlp/                  내용 판정 서비스(dlp-svc): 등급 결합, 정적 근거 기준집, 위험 요청, 범위표
     node/                 노드 사전 확인, 처리 증거 v1, 모델 파일 해시, 공격 훅(R01~R04), serving/
     pathmon/              경로 관제(8086): 이벤트 수집, 구간 집계, 요청 추적, OHTTP 상태, PC01~PC09 규칙 상태
-    control/              관리 제어(8087): 정책 보기, 정지·재개 승인(작성자≠승인자, 정책 키 서명), 시험 관측 보관
+    control/              관리 제어(8087): 정책 보기, 정지·재개 승인(작성자≠승인자, 재개 전용 키 서명), 시험 관측 보관
     ohttp/                OHTTP 캡슐, Binary HTTP(RFC 9292)
   frontend/               화면(React + TypeScript + Vite, npm 프로젝트 하나)
     shared/               디자인 토큰, 등급 표지, 판정 코드 배지, 흐름도·표 부품, 실험 정책·시험 관측 배너, 생성 타입
@@ -76,8 +76,8 @@ VM 환경의 화면 주소, 시연 순서, 관리자 토큰 두 개로 승인하
 
 - 발급: `python -m lab.tools.token --role user|experimenter|admin|admin-author` (provision 이 호스트의 state/issuer 에 만든 시험 열쇠로 서명, 기본 15분).
 - 단말 클라이언트는 `N2SF_TOKEN`(실험자 `N2SF_TOKEN_EXPERIMENTER`, 관리자 `N2SF_TOKEN_ADMIN`) 또는 `N2SF_TOKEN_FILE`(마운트한 토큰 JSON)만 읽고, 없으면 `토큰 없음` 으로 끝난다(종료 코드 2).
-- `scripts/suite.sh`·`attacks.sh`·`path_table.sh`·`observe.sh` 는 `scripts/tokens.sh` 로 필요한 역할의 토큰을 만들어 local 모드는 환경 변수로, docker 모드는 `docker compose exec -e N2SF_TOKEN=...` 로 넘긴다. Keycloak 토큰을 쓰려면 같은 변수를 채우고 `N2SF_TOKEN_SOURCE=env`.
-- 사용자 토큰에는 단말 결속 클레임 `n2sf_tid` 가 들어간다. 요청의 `x-n2sf-terminal-id` 가 클레임과 다르면 B-AUT 이다.
+- `scripts/suite.sh`·`attacks.sh`·`path_table.sh`·`observe.sh` 는 `scripts/tokens.sh` 로 토큰을 환경 변수에 넣고 docker 모드에서는 `-e N2SF_TOKEN` 처럼 변수 이름을 넘긴다. Keycloak 토큰을 쓰려면 같은 변수를 채우고 `N2SF_TOKEN_SOURCE=env` 를 설정한다.
+- core 는 사용자 토큰의 `n2sf_tid` 와 요청의 `x-n2sf-terminal-id` 가 모두 있고 서로 같을 때 인증한다. core 와 control 은 액세스 토큰의 `typ=Bearer`, `azp=n2sf-terminal` 을 확인한다.
 
 한계: 로컬 모드(scripts/local_up.sh)는 단말·서비스·시험 발급자 열쇠가 한 호스트에 있다. 역할 통제는 호스트 사용자에 대한 보호가 아니며, 단말에서 발급자 열쇠를 뺀 효과(영역 분리)는 Docker·VM 배치에서만 시험한다.
 
@@ -87,11 +87,11 @@ OHTTP의 비연결·비귀속에는 조건 C1~C4(부록 9)가 필요하다.
 
 - 조건 C1~C4 아래에서, 경로 ③ 의 외부 노드는 외부용 확인서 v2 만 받는다(FR-CRT-03~09). 이 확인서는 승인된 기관들이 함께 쓰는 공용 경계 키로 서명한다.
 - 기관 키 ID·세션 연쇄·판 값·참조값은 내부 확인서에 두고, `cert_commitment` 로만 가리킨다. c_salt 는 기관만 보관한다.
-- 시험 관측 O01 은 관측 기준 2판(`docs/observation/criteria.md`)으로 세 경로 모두 기준 충족이다. 1판 기준으로 세면 경로 ③ 은 공용 경계 키 ID 와 운반 헤더 때문에 미충족이다(`docs/observation/o01.md` 의 이전 기준 열).
-- 같은 조건의 귀속 실험(기관 2곳, 같은 공용 경계 키·릴레이·OHTTP 키 설정)에서 외부용 확인서 O2 의 귀속 정확도는 0.51 [0.42, 0.60] 이다(1/N 포함). 현행 확인서 O1 은 1.00 [0.97, 1.00] 이다(`docs/observation/fr_tst_05.md`).
+- O01 라이브는 기관 1곳(N=1)의 필드 관측이다. 1판의 경로 ③ 미충족 결과를 본 뒤 부록 9와 FR-CRT-04에 맞춰 기관 식별 정의를 바꿨고, 이 차이가 같은 기록의 ③ 판정을 2판 충족으로 바꾼다. 두 판정은 `docs/observation/o01.md` 에서 대조할 수 있다. 공용 키 ID의 가림 효과는 같은 설정을 쓰는 기관이 두 곳 이상일 때 관찰할 수 있다.
+- 조건 C1~C4의 귀속 실험에서 O2 정확도는 0.51 [0.42, 0.60], O1은 1.00 [0.97, 1.00] 이었다. 한 프로세스에서 합성 기관 두 곳이 같은 모의 시계로 번갈아 보냈고, 정해 둔 필드의 값 정확 일치 빈도표와 무작위 동률 해소를 사용했다. 시각·크기·순서·내용에 따른 귀속은 실험 범위 밖이다. O1은 현행 확인서 검증 키를 가진 실험 노드에서 측정했다(`docs/observation/fr_tst_05.md`).
 - 공용 경계 키는 승인된 기관 수(익명 집합 N)만큼만 가린다. 클라이언트 익명 인증(Privacy Pass 등)은 범위 밖이다.
 
-처리 증거는 실제로 보낸 외부용 확인서와 본문에 묶였는지 대조하고, 커밋먼트를 열어 내부 확인서와도 대조한다.
+반입 때 외부용 확인서와 본문이 처리 증거에 묶였는지 대조한다. core 는 송신 전에 봉인한 내부 확인서와 열기 재료를 다시 읽어 커밋먼트를 확인하며, 읽기 실패나 불일치면 D-SWP로 처리한다. PC02 설정에서 D-FNO·D-DRF가 나오면 core 는 텔레메트리 전송 전에 목적지를 정지한다.
 
 ## 주의
 

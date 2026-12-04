@@ -196,13 +196,10 @@ async def _get(base: str, path: str, params: dict | None = None, *, headers: dic
         return JSONResponse({"error": "upstream_unavailable"}, status_code=502)
 
 
-def delegation_headers(actor: Actor) -> dict:
-    """core 로 보내는 헤더는 위임 주장 하나뿐이다(관리자 bearer 토큰 원본은 넣지 않는다)."""
-    return {delegation.HEADER: delegation.issue(parts()["delegation_key"], actor.ref)}
-
-
 async def _core(actor: Actor, path: str, params: dict | None = None) -> JSONResponse:
-    return await _get(config.CORE_URL, path, params, headers=delegation_headers(actor))
+    target = httpx.URL(path, params=params).raw_path
+    header = delegation.issue(parts()["delegation_key"], actor.ref, target)
+    return await _get(config.CORE_URL, target.decode("ascii"), headers={delegation.HEADER: header})
 
 
 @app.get("/v1/verdicts")

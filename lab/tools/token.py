@@ -3,7 +3,7 @@
 단말(lab/terminal, terminal 컨테이너, 단말 VM)은 발급자 비밀 JWK 를 갖지 않는다. 이 도구는 provision 이 호스트에 남긴
 state/issuer/issuer_key.json 으로 시나리오가 요구하는 역할의 짧은 수명 토큰을 만들고, 스크립트는 실행 때만 넘긴다.
   local 모드  : 환경 변수(N2SF_TOKEN 등)
-  docker 모드 : docker compose exec -e N2SF_TOKEN=... terminal ...
+  docker 모드 : docker compose exec -e N2SF_TOKEN terminal ... (환경 변수 이름만 전달)
 실제 Keycloak 을 쓸 때는 이 도구 대신 Keycloak 에서 받은 토큰을 같은 환경 변수에 넣는다.
 
 역할(kind)

@@ -2,7 +2,7 @@
 
 단계는 고정 순서이며 건너뛸 수 없다.
   1 auth         인증: OIDC 토큰 검증(B-AUT). 토큰에 단말 클레임(n2sf_tid)이 있으면 단말 ID 헤더가 같아야 한다(R1-L2)
-  2 posture      단말 상태: 12/7 전에는 '미확인' 기록만. 단말 참조값은 토큰 클레임(결속), 없으면 헤더(자기 신고)
+  2 posture      단말 상태: 12/7 전에는 '미확인' 기록만. 단말 참조값은 인증된 토큰 클레임에서 읽음
   3 format       형식: 엄격 파싱·스키마(B-SCH), 라벨 읽기, 권위 본문 재조립, 완전 피복(D-COV), 목적지 승인(B-APV)
   4 dlp          내용 판정: dlp-svc 판정을 사전의 고정 표로 코드로 옮김(B-GRD, B-HLD, B-RSK, B-UNR 등).
                  응답이 PASS 인데 요청 등급이 세션 하한보다 낮거나 목적지 상한보다 높으면 모순 응답으로 B-ERR(계산 없이 비교만)
@@ -87,7 +87,6 @@ class RequestContext:
     path_mode: str | None = None  # 경로 헤더를 확인한 뒤의 요청 경로
     request_id: str | None = None  # 처리 중에만 쓰고 기록하지 않는다
     actor_ref: str | None = None  # 관제 경보 묶음용(B-PTH 이벤트에만 싣는다). 판정 기록에는 남기지 않는다
-    terminal_bound: bool = False  # 단말 참조값이 토큰 클레임에서 왔는가
 
 
 @dataclass
@@ -216,23 +215,19 @@ class GatewayPipeline:
         # 1 인증
         run.start("auth")
         try:
-            principal = self.verifier.verify(meta.authorization)
+            principal = self.verifier.verify_terminal(meta.authorization, meta.terminal_id)
         except AuthError as exc:
             return self._stop(run, ctx, "block", ["B-AUT"], exc.reason)
         ctx.user_ref, ctx.role = self.refs.user_ref(principal.sub), principal.role
         ctx.actor_ref = self.refs.actor_ref(principal.sub)
-        if principal.terminal is not None and meta.terminal_id is not None and meta.terminal_id != principal.terminal:
-            return self._stop(run, ctx, "block", ["B-AUT"], "terminal")  # 단말 ID 헤더가 토큰의 단말 클레임과 다름(R1-L2)
-        if self.verifier.config.require_terminal and (principal.terminal is None or meta.terminal_id != principal.terminal):
-            return self._stop(run, ctx, "block", ["B-AUT"], "terminal")  # 클레임 필수 설정에서 클레임·헤더 없음(R1-L2)
         run.done("pass")
 
         # 2 단말 상태(미확인 기록)
         run.start("posture")
-        ctx.terminal_bound = principal.terminal is not None
-        ctx.terminal_ref = self.refs.terminal_ref(principal.terminal or meta.terminal_id or "unknown")
+        assert principal.terminal is not None
+        ctx.terminal_ref = self.refs.terminal_ref(principal.terminal)
         device_posture_hash = posture_hash(self.posture.state(ctx.terminal_ref))
-        run.done("unknown", note="미확인(FR-ICN-01 은 12/7 뒤); 단말 ID " + ("토큰 결속" if ctx.terminal_bound else "자기 신고"))
+        run.done("unknown", note="미확인(FR-ICN-01 은 12/7 뒤), 단말 ID 토큰 결속")
 
         # 3 형식
         run.start("format")
@@ -443,15 +438,19 @@ class GatewayPipeline:
                     sent_cert = self.issuer.node_certificate(issued, decision.cert_profile) if dest.via_ohttp else issued.cert
                     # 외부용 확인서는 salt 를 안에 담는다(FR-CRT-08). 따로 넘기는 salt 는 내부 확인서·현행 확인서뿐이다.
                     salt = None if sent_cert is not issued.cert else issued.salt_hex
+                    await asyncio.to_thread(self.store.store_certificate, issued.cert, issued.c_salt_hex, pending=salt is None)
                 envelope = {"certificate": sent_cert, "salt": salt, "body": decision.outbound_body}
                 if dest.via_ohttp:
                     envelope["certificate_profile"] = decision.cert_profile
                 if decision.ctx is not None and decision.ctx.request_ref:
                     envelope["request_ref"] = decision.ctx.request_ref  # egress 텔레메트리의 요청 상관(기관 HMAC 참조값, 바깥으로 나가지 않음)
-                result = await sender(dest, envelope, decision.path_mode or DEFAULT_PATH)
+                active = self.policy.current().status_of(dest.dest_id) == "active"
+                result = await sender(dest, envelope, decision.path_mode or DEFAULT_PATH) if active else SendResult(0, None)
                 resp_kind, relay_id = result.resp_kind, result.relay_id
                 payload = result.payload or {}
-                if result.transport_code:  # 송신 검사 코드(B-PTH 등)는 그대로, 전송 구간 코드는 B-TRN 과 함께. 사전 집합 밖이면 B-ERR
+                if not active:
+                    codes = ["B-APV"]
+                elif result.transport_code:  # 송신 검사 코드(B-PTH 등)는 그대로, 전송 구간 코드는 B-TRN 과 함께. 사전 집합 밖이면 B-ERR
                     tc = result.transport_code
                     codes = ["B-ERR"] if tc not in TRANSPORT_CODES else [tc] if tc.startswith("B-") else ["B-TRN", tc]
                 elif result.status != 200:
@@ -466,11 +465,16 @@ class GatewayPipeline:
                     if sent_cert is None:
                         stages.append(StageResult("import", "skipped", [], 0.0, "실험 정책: 처리 증거 대조 끔"))
                     else:
-                        import_result = self.importer.judge(SentContext.from_certificate(sent_cert, issued), dest, payload)
+                        assert issued is not None
+                        sent = SentContext.from_certificate(
+                            sent_cert, read_opening=lambda: self.store.commitment_opening(issued.cert_hash),
+                        )
+                        import_result = await asyncio.to_thread(self.importer.judge, sent, dest, payload)
                         evidence_hash = import_result.evidence_hash
                         decision.audit["import"] = import_result.record()
                         if not import_result.ok:
                             codes = [import_result.code]
+                            self.policy.suspend_on_import(dest.dest_id, import_result.code)
                         stages.append(StageResult("import", "pass" if import_result.ok else "block", [] if import_result.ok else codes, import_result.latency_ms, None if import_result.ok else import_result.detail))
                 # 8 전달
                 if codes == passed:
@@ -495,6 +499,9 @@ class GatewayPipeline:
         except Exception as exc:  # 송신·반입·전달 중 예외도 실패 시 차단
             codes, content = ["B-ERR"], None
             stages.append(StageResult(stage, "error", ["B-ERR"], 0.0, type(exc).__name__))
+        finally:
+            if decision.certificate is not None:
+                self.store.release_opening(decision.certificate.cert_hash)
         action = action_of(codes)
         # 기록·텔레메트리는 스레드에서: 정지를 일으키는 이벤트의 바로 보내기(짧은 시간 제한·재시도)가 이벤트 루프를 막지 않게 한다
         record = await asyncio.to_thread(self._record, decision, action, codes, stages, evidence_hash, resp_kind, relay_id)
@@ -507,8 +514,6 @@ class GatewayPipeline:
         record = self.build_record(decision, action, codes, filled, evidence_hash)
         record["stages"].append(StageResult("record", "pass", [], (time.perf_counter() - t) * 1000).record())
         self.store.append(record)
-        if decision.certificate is not None:
-            self.store.store_certificate(decision.certificate.cert, decision.certificate.c_salt_hex)
         self._emit(decision, record, resp_kind, relay_id)
         return record
 

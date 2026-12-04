@@ -185,14 +185,11 @@ def test_ui06_frontend_sources_never_interpret_html():
 BANNED_FILE = FRONTEND / "shared" / "claims_banned.json"
 
 
-def _banned() -> tuple[list[str], list[re.Pattern]]:
-    data = json.loads(BANNED_FILE.read_text(encoding="utf-8"))
-    return data["phrases"], [re.compile(p) for p in data["patterns"]]
-
-
 def overclaims(text: str) -> list[str]:
-    phrases, patterns = _banned()
-    return [w for w in phrases if w in text] + [p.pattern for p in patterns if p.search(text)]
+    data = json.loads(BANNED_FILE.read_text(encoding="utf-8"))
+    unqualified = [s for s in re.split(r"\r?\n|[.!?](?=\s|$)", text) if not re.search(data["condition"], s)]
+    return ([w for w in data["phrases"] if w in text] + [p for p in data["patterns"] if re.search(p, text)]
+            + [p for p in data["conditional_patterns"] if any(re.search(p, s) for s in unqualified)])
 
 
 def _claim_targets() -> list[Path]:
@@ -219,3 +216,10 @@ def test_ui07b_banned_patterns_catch_variants():
         assert overclaims(text), text
     for text in ("보장하지 않는다", "보장이 아니다", "B-PTH 로 닫는다", "기준 충족"):
         assert overclaims(text) == [], text
+
+
+@pytest.mark.parametrize("claim", ["연결을 끊는다", "연결을 끊어 준다", "익명성 유지"])
+def test_ui07c_qualification_must_be_in_the_same_sentence(claim):
+    assert overclaims(claim)
+    assert overclaims(f"조건 C1~C4 적용. {claim}")
+    assert overclaims(f"조건 C1~C4 아래에서 {claim}") == []

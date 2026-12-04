@@ -19,6 +19,8 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from jwt.algorithms import OKPAlgorithm
 
+from backend.common.oidc import EXPERIMENTER_ROLE, TERMINAL_CLAIM
+from lab import config
 from lab.store import read_json
 
 ISSUER = "https://issuer.n2sf.test/realms/n2sf"
@@ -55,6 +57,7 @@ def mint(
         "sub": sub,
         "iat": iat,
         "exp": iat + ttl,
+        "typ": "Bearer",
         "azp": "n2sf-terminal",
         "realm_access": {"roles": list(roles)},
         **(extra or {}),
@@ -74,8 +77,11 @@ def main() -> None:
     t.add_argument("--sub", default="user-001")
     t.add_argument("--role", action="append", default=None)
     t.add_argument("--ttl", type=int, default=300)
+    t.add_argument("--terminal-id", default=config.TERMINAL_ID)
     a = ap.parse_args()
-    print(mint(load_private(Path(a.state)), a.sub, a.role or ["n2sf-user"], ttl=a.ttl))
+    roles = a.role or ["n2sf-user"]
+    extra = {TERMINAL_CLAIM: a.terminal_id} if {"n2sf-user", EXPERIMENTER_ROLE}.intersection(roles) else None
+    print(mint(load_private(Path(a.state)), a.sub, roles, ttl=a.ttl, extra=extra))
 
 
 if __name__ == "__main__":

@@ -55,14 +55,14 @@ N2SF_TOKEN=$(printf '%s' "$PW" | docker exec -i "$TID" python3 -m lab.tools.kc_t
 export N2SF_TOKEN && docker exec -e N2SF_TOKEN "$TID" python3 -m lab.terminal.run A01
 ```
 
-core 가 Keycloak 을 발급자로 쓰게 하려면 `N2SF_OIDC_ISSUER=http://keycloak:8080/realms/n2sf`, `N2SF_OIDC_AUDIENCE=n2sf-gateway`, `N2SF_OIDC_JWKS_URL=.../protocol/openid-connect/certs`, `N2SF_OIDC_JWKS_HTTP=1`, `N2SF_OIDC_JWKS_PINS=<python3 -m lab.tools.kc_token pins 출력>`, `N2SF_OIDC_REQUIRE_TID=1` 을 두고 띄운다. `bash scripts/iam_check.sh` 가 이 순서 전체(기동, 지문 고정, 네 계정 토큰, 판정·권한·재개 확인, 정리)를 한다. 관리자 계정은 단말 클레임이 없으므로 화면에서만 쓰고, 단말 요청에는 쓰지 않는다(REQUIRE_TID=1 이면 B-AUT).
+core가 실습 Keycloak을 발급자로 쓰려면 `N2SF_OIDC_ISSUER=http://keycloak:8080/realms/n2sf`, `N2SF_OIDC_AUDIENCE=n2sf-gateway`, `N2SF_OIDC_JWKS_URL=.../protocol/openid-connect/certs`, `N2SF_OIDC_JWKS_HTTP=1`, `N2SF_OIDC_JWKS_PINS`를 설정한다. `bash scripts/iam_check.sh`는 기동, 지문 대조, 네 계정 토큰, 판정·재개와 정리를 수행한다. 새 실습 렐름의 지문을 받으며 독립적으로 받은 지문이 있으면 `N2SF_EXPECTED_JWKS_PINS`로 지정한다. 관리자 토큰은 관리 화면용이며, core는 단말 클레임이 없는 요청에 B-AUT를 반환한다.
 
 ### Docker 로 띄워 두고 화면 보기
 
 ```bash
 N2SF_KEEP_UP=1 bash scripts/docker_check.sh     # 검증(22·15·경로표) 뒤 내리지 않는다. 화면 http://127.0.0.1:8087/ui/admin/ , /ui/pathctl/
 python -m lab.tools.issuer token --state .run/docker_check/state/issuer --sub admin-001 --role n2sf-admin --ttl 3600
-bash scripts/docker_check.sh --down             # 끝나면 내리고 .run/docker_check 를 지운다
+bash scripts/docker_check.sh --down             # 실행 표식이 일치하는 n2sf-check 프로젝트를 내린다
 ```
 
 docker 모드에서는 control 만 호스트 127.0.0.1:8087 로 열린다(control_gate 중계). 경로 관제의 경계 내부 읽기 화면(8086)은 호스트에서 열리지 않는다.
@@ -88,7 +88,7 @@ export N2SF_STATE="$PWD/state/terminal" N2SF_CORE_URL=http://127.0.0.1:8080 N2SF
 | 1:40 | 시험 관측 탭 | 경로 관제 → 시험 관측 | "실제 운영에서는 볼 수 없음" 배너, 릴레이·노드가 본 것 나란히, 릴레이 바이트 비교(① 평문 대 ②③ 캡슐), 2×2 결과판(H a≈1, O0 1/N 근처), AN01, 경로 전환 표 |
 | 2:10 | 실험자 콘솔로 R01 | `python -m lab.tools.ctl node mode model_swap` → `python -m lab.terminal.attack send R01` → `python -m lab.tools.ctl node mode normal` | 판정 BLOCK D-DRF. 흐름도 릴레이 → 노드 선 빨강, 요청 추적에서 반입 판정 단계 D-DRF |
 | 2:30 | 목적지 자동 정지 | 위험·통제 탭. 이어서 `python -m lab.terminal.run A01` | PC02 발화, 자동 동작 "목적지 정지(PC02)", 흐름도 외부 노드 "목적지 정지". 다음 요청은 BLOCK B-APV |
-| 2:50 | 승인 재개 | 위험·통제 → "ext-ai 재개 요청 작성"(관리자 A) → 같은 토큰으로 "승인" → "토큰 바꾸기"로 관리자 B → "승인" | 같은 계정 승인은 GOV-POL-01 거부, 다른 관리자 승인 뒤 정책 서명 키로 재개, 정책 변경 이력에 정지·재개 요청·승인. 화면 조작이 막히면 `python -m lab.terminal.attack resume ext-ai` 가 같은 순서를 명령으로 한다 |
+| 2:50 | 승인 재개 | 위험·통제 → "ext-ai 재개 요청 작성"(관리자 A) → 같은 토큰으로 "승인" → "토큰 바꾸기"로 관리자 B → "승인" | 같은 계정 승인은 GOV-POL-01로 거부된다. 다른 관리자 승인 뒤 재개 전용 키로 서명한다. `python -m lab.terminal.attack resume ext-ai`로 같은 순서를 실행할 수 있다 |
 | 3:30 | 평문 격하 B-PTH | `python -m lab.tools.policy apply ohttp_required --live state/policy_live` → `python -m lab.terminal.attack pc01`(평문 경로로 정상 요청 1건) | BLOCK B-PTH, 위험·통제 PC01 발화(정책 판 …-ohttp-req), 판정 기록의 policy_version 이 같은 판 |
 | 4:00 | 정리 | `python -m lab.tools.policy apply default --live state/policy_live` | 기본 판에서 외부 송신에 OHTTP 필수 |
 
@@ -98,7 +98,7 @@ export N2SF_STATE="$PWD/state/terminal" N2SF_CORE_URL=http://127.0.0.1:8080 N2SF
 - 시험 관측에서 O01 표의 판정(2판)과 이전 기준(1판) 열을 함께 보인다. 조건 C1~C4 아래에서, 경로 ③ 의 외부 노드는 모든 승인 기관이 같은 값인 공용 경계 키 ID 와 확인서 운반 헤더만 보고, 기관 식별 필드(기관 키 ID, 세션 연쇄, 기관별 판 값, 사용자·단말·요청 참조값)는 보지 않는다. 1판 기준으로 세면 그 두 가지 때문에 미충족이다.
 - 2×2 결과판의 O1(현행 확인서)·O2(외부용 확인서)를 함께 보인다. O2 의 귀속 정확도가 1/N 근처인 것은 기관 2곳이 같은 공용 경계 키·릴레이·OHTTP 키 설정을 쓰는 조건에서다. 공용 경계 키는 승인된 기관 수(익명 집합 N)만큼만 가리고, 클라이언트 익명 인증(Privacy Pass 등)은 범위 밖이다.
 - 현행 확인서 구성(O1)은 서명된 실험 정책(`python -m lab.tools.policy apply current_certificate`)과 `n2sf-experimenter` 역할이 모두 있을 때만 열린다. 외부 노드는 공용 경계 공개키만 가지므로 실습 스택에서 O1 요청은 노드가 N-SIG 로 거부한다. O1 귀속값은 `testkit.observation.experiment` 가 기관 확인서 공개키를 준 실험 노드로 잰 값이다.
-- 자동 정지와 재개: "자동 동작은 닫는 쪽만 한다. 여는 쪽은 다른 관리자 승인과 정책 서명 키 서명을 거친다."
+- PC02에서 core는 관제 이벤트를 보내기 전에 정지 상태를 기록한다. 재개는 다른 관리자 승인과 재개 전용 서명을 거친다.
 - 근거를 넘는 표현은 쓰지 않는다(목록은 `frontend/shared/claims.ts` 의 BANNED_PHRASES).
 
 ## 3. VM 환경에 올릴 때 화면 접속 위치

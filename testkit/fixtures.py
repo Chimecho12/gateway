@@ -156,7 +156,8 @@ class World:
     boundary_ring: KeyRing | None = None
 
     def token(self, sub: str = "user-001", roles: tuple[str, ...] = ("n2sf-user",), ttl: int = 300, **kw) -> str:
-        return test_issuer.mint(self.issuer_jwk, sub, roles, ttl=ttl, **kw)
+        extra = {"n2sf_tid": TEST_TERMINAL_ID, **kw.pop("extra", {})}
+        return test_issuer.mint(self.issuer_jwk, sub, roles, ttl=ttl, extra=extra, **kw)
 
 
 def policy_source(*, ohttp_only: bool = False, model_hash: str = MOCK_MODEL_HASH, mode: str = "plain_allowed", current_certificate: bool = False) -> dict:

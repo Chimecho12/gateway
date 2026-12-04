@@ -45,7 +45,7 @@ docker compose exec -T -e N2SF_TOKEN terminal python3 -m lab.terminal.run A01
 unset N2SF_TOKEN
 ```
 
-Keycloak(--profile iam)을 쓰면 단말 사용자가 Keycloak 에서 받은 토큰(docs/demo_runbook.md 'Keycloak 계정')을 같은 `N2SF_TOKEN` 으로 넘긴다. gw 가 `N2SF_OIDC_REQUIRE_TID=1` 이면 토큰의 `n2sf_tid` 가 이 단말의 ID 와 같아야 한다(R1-L2, 다르면 B-AUT).
+Keycloak을 쓰면 단말 사용자가 받은 토큰을 같은 `N2SF_TOKEN`으로 넘긴다. core는 `n2sf_tid`와 이 단말이 보낸 ID를 대조한다. 어느 쪽이 없거나 다르면 B-AUT다.
 토큰이 없으면 단말 클라이언트는 "토큰 없음" 으로 끝난다(종료 코드 2).
 
 이미지는 읽기 전용 루트이고 deploy/ 가 들어 있지 않으므로 probe.py 는 위처럼 표준 입력으로 넘긴다(`python3 -`). 인자는 `주소[:포트]`, 포트를 빼면 9.

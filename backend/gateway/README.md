@@ -33,15 +33,13 @@ core 는 단말 요청을 고정 단계(인증 → 단말 상태 → 형식 → 
 - 기관 확인서 키 ID, 세션 연쇄, 정책·등록부·카탈로그 판, 사용자·단말·요청 참조값은 넣지 않는다. 대신 `cert_commitment = SHA-256(c_salt ‖ JCS(내부 확인서))` 로만 가리킨다.
 - c_salt 는 요청마다 32바이트 무작위다. core 의 내부 확인서 보관소(`S_STORE/commitment_salts.jsonl`)에만 두며 판정 기록·읽기 API·텔레메트리에는 넣지 않는다.
 - 서명은 승인된 기관 게이트웨이들이 함께 쓰는 공용 경계 키(`state/core/keys/boundary_shared_signing.json`, 키 ID `bnd-2026-12`)로 한다. 시각은 10초 단위로 내리고 유효기간은 120초로 모든 기관이 같다.
-- 반입 판정 4단계(D-SWP)는 처리 증거가 실제로 보낸 외부용 확인서·본문에 묶였는지 본다. 그다음 보관한 c_salt 와 내부 확인서로 커밋먼트를 다시 계산해 대조한다.
+- 반입 판정 4단계(D-SWP)는 처리 증거와 송신한 외부용 확인서·본문의 결속을 본다. core 는 송신 전에 봉인한 내부 확인서와 c_salt를 확인서 해시로 찾아 열고 커밋먼트를 대조한다. 누락·변조·열기 실패도 D-SWP다.
 
 현행 확인서(기관 키 서명·세션 연쇄, FR-CRT-09 의 O1 구성)를 노드에 보내려면 두 조건이 모두 필요하다. 하나는 서명된 실험 정책 `experiments.current_certificate`, 다른 하나는 `n2sf-experimenter` 역할이다. 그리고 경로 ③ 이어야 한다. 아니면 B-IDN 이다. 이렇게 보낸 요청은 판정 기록에 `experimental = true` 와 단계 메모로 남는다.
 
 공용 경계 키는 승인된 기관 수(익명 집합 N)만큼만 기관을 가린다. 클라이언트 익명 인증(Privacy Pass 등)은 범위 밖이다.
 
-경계 VM 배포 시 `S_STORE`를 호스트의 암호화된 볼륨에 지정한다. 로컬 실습의 기본 폴더는 평문이며 암호화 저장소 요건을 충족하려면 호스트 볼륨 설정이 필요하다.
-
-세션 하한은 같은 세션 안에서만 적용된다. 단말이 제공한 ID의 참조값은 단말 상태가 미확인인 실습에서 조회 상관값으로 쓴다.
+세션 하한은 매니페스트 세션 안에서 적용된다. 다른 세션에서도 이전 응답의 등급은 응답 원장에서 읽는다. 단말 참조값은 토큰에 결속된 단말 ID의 기관 HMAC이다. 단말 상태는 미확인으로 기록한다.
 
 ## 실행
 
@@ -65,6 +63,8 @@ N2SF_STATE=state/egress N2SF_RELAY_URL=http://127.0.0.1:8082 N2SF_PATHMON_URL=ht
 | `N2SF_RUNTIME_DIR` | 재전송 장부(텔레메트리·반입 nonce·봉투·위임)를 파일로 남기는 곳. 비우면 기동 시각 이전 값을 거부하는 울타리로 동작(R2-L1) |
 | `N2SF_GUARD_CHECKS` | egress 송신 검사 목록. path 는 항상 맨 앞, idn 은 맨 뒤. 비었거나 모르는 이름이면 egress 가 기동하지 않는다(R2-M3) |
 
-판정 기록·내부 확인서·c_salt 는 core 상태 폴더의 `keys/store_key.json`(AES-256-GCM, provision 이 만든다)으로 행마다 암호화해 쓴다. 판 1 평문 기록은 읽기만 한다. 운영에서는 이와 별도로 호스트 암호화 볼륨(gocryptfs 등)을 권장한다. 관리자 조회(/v1/verdicts)는 control 이 보낸 위임 주장(`x-n2sf-delegation`, CTL-DELEG-01 서명, 30초, 1회용)만 받는다(R2-L3).
+저장소 3판은 판정 기록·내부 확인서·열기 재료를 AES-256-GCM으로 봉인한다. 기동 시 파일 종류마다 순번·사슬 해시·봉인한 마지막 위치를 검증한다. 판 1·2는 읽을 수 있고 다음 쓰기부터 사슬에 포함된다. 기본 경로는 `./secure/sealed_audit` 이다. 열쇠와 암호문에 모두 접근할 수 있는 호스트 사용자는 복호할 수 있다. 운영에서는 별도 보호를 적용한 호스트 볼륨을 `S_STORE`로 지정한다.
+
+관리자 조회는 control의 위임 주장(`x-n2sf-delegation`, CTL-DELEG-01 서명, 30초, 1회용)과 GET의 경로·쿼리를 확인한다. PC02 반입 차단은 core가 상태를 먼저 기록한 뒤 관제 이벤트를 보낸다. 상태 쓰기가 실패하면 실행 중인 core가 해당 목적지를 계속 차단한다.
 
 시험: `testkit/scenarios/test_gateway_core.py`, `test_manifest_scenarios.py`, `test_import_judge.py`, `test_ohttp.py`, `test_path_control.py`. 회귀: `bash scripts/suite.sh local`.

@@ -4,10 +4,10 @@
 
 | 서비스 | 포트 | 망 | 하는 일 |
 |---|---|---|---|
-| pathmon | 8086 | zone_b(경계 내부) | 텔레메트리 수집·구간 집계·PC01/PC02 규칙·자동 닫기 |
-| control | 8087 | zone_b + mgmt(호스트 127.0.0.1:8087) | 정책 보기, 정지·재개(관리자 승인 + 정책 키 서명), 판정 기록·관제 중계, 시험 관측 |
+| pathmon | 8086 | zone_b(경계 내부) | 텔레메트리 수집·구간 집계·PC01/PC02 관제 |
+| control | 8087 | zone_b + mgmt(호스트 127.0.0.1:8087) | 정책 보기, 정지·재개(관리자 승인과 재개 전용 서명), 판정 기록·관제 중계, 시험 관측 |
 | keycloak | 8080(컨테이너 안) | zone_a + zone_b | ICAM 모사. `--profile iam` 일 때만 |
-| (볼륨) `state/policy_live` | | core·egress 읽기, pathmon·control 쓰기 | 실험 정책 판·정지/재개 상태 |
+| (볼륨) `state/policy_live` | | core·pathmon·control 쓰기, egress 읽기 | 실험 정책 판·정지/재개 상태. core가 PC02 정지를 기록한다 |
 | (볼륨) `state/obs` | | relay·node 쓰기 | 시험 관측 기록(실제 운영에서는 볼 수 없음) |
 
 ## 올리는 순서
@@ -15,9 +15,10 @@
 ```bash
 cd ~/n2sf-lab
 cp deploy/single-vm/.env.example .env
-docker build -t n2sf-lab:local .
 python3 -m lab.tools.provision --datasets lab/datasets --out state   # 새로 시작할 때만(state/ 를 비운 뒤)
-docker compose up -d                                                  # Keycloak 도: docker compose --profile iam up -d
+sudo install -d -o 10001 -g 10001 secure/sealed_audit
+sudo chown -R 10001:10001 state/policy_live state/runtime state/obs state/control_data
+docker compose up -d --build                                          # Keycloak 도: docker compose --profile iam up -d --build
 bash scripts/suite.sh docker                                          # 마지막 줄: 합계: 22 일치, 0 불일치
 ```
 

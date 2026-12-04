@@ -69,7 +69,8 @@ def main() -> None:
         x = world.pipeline.core.issuer.for_external_node(d.certificate)  # 경로 ③ 기본: 외부용 확인서 v2(커밋먼트 열기 포함)
         ev = build_evidence(world.node_keys["NODE-EXT-01"], cert=x, salt_hex=x["salt"], body=d.outbound_body, response=resp,
                             model_id=MOCK_MODEL_ID, model_hash=MOCK_MODEL_HASH, clock=lambda: world.clock[0])
-        r = world.pipeline.core.importer.judge(SentContext.from_certificate(x, d.certificate), dest, attach(resp, ev))
+        sent = SentContext.from_certificate(x, internal_cert=d.certificate.cert, c_salt_hex=d.certificate.c_salt_hex)
+        r = world.pipeline.core.importer.judge(sent, dest, attach(resp, ev))
         assert r.ok
         samples.append(r.latency_ms)
     print("NFR-PER-04 반입 판정(6단계 대조, D-SWP 의 커밋먼트 열기 포함)")

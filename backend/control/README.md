@@ -4,7 +4,7 @@
 
 | 파일 | 내용 |
 |---|---|
-| `approvals.py` | `ApprovalBook`: 정지(관리자), 재개 요청(사용자·관리자), 승인·거부(관리자). 작성자와 승인자가 같은 계정이면 거부(GOV-POL-01, 역할이 달라도). 승인하면 정책 서명 키로 서명한 재개 항목을 상태 파일에 적는다(GOV-POL-03). 이력은 JSONL 로 남는다 |
+| `approvals.py` | `ApprovalBook`은 역할을 확인해 정지·재개 요청·승인을 처리한다. 같은 계정의 승인은 GOV-POL-01로 거부한다. 요청과 승인은 control에서 확인하고 상태 항목에는 control의 재개 전용 서명이 들어간다. 이력은 JSONL로 남는다 |
 | `observations.py` | 시험 관측 v1 필드만 남기고(`clean`) 중복을 걸러 보관. 보기에는 "실제 운영에서는 볼 수 없음" 배너 |
 | `lab/services/control_app.py` | HTTP 서비스 |
 

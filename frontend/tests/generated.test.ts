@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { overclaims } from "../shared/claims";
+import { CLAIMS, overclaims } from "../shared/claims";
 import { DICTIONARY } from "../shared/codes";
 
 const FRONTEND = resolve(import.meta.dirname, "..");
@@ -37,6 +37,7 @@ describe("주장 수위", () => {
     expect(files.length).toBeGreaterThan(20);
     const hits = files.flatMap((p) => overclaims(readFileSync(p, "utf-8")).map((w) => `${p}: ${w}`));
     expect(hits).toEqual([]);
+    expect(Object.values(CLAIMS).flatMap(overclaims)).toEqual([]);
   });
 
   it("변형 표현도 정규식으로 잡는다", () => {
@@ -45,5 +46,11 @@ describe("주장 수위", () => {
     expect(overclaims("완벽하게 숨긴다")).not.toEqual([]);
     expect(overclaims("전부 탐지")).not.toEqual([]);
     expect(overclaims("보장하지 않는다")).toEqual([]);
+  });
+
+  it.each(["연결을 끊는다", "연결을 끊어 준다", "익명성 유지"])("같은 문장에 조건을 요구한다 (%s)", (claim) => {
+    expect(overclaims(claim)).not.toEqual([]);
+    expect(overclaims(`조건 C1~C4 적용. ${claim}`)).not.toEqual([]);
+    expect(overclaims(`조건 C1~C4 아래에서 ${claim}`)).toEqual([]);
   });
 });

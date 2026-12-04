@@ -6,9 +6,9 @@ JSON Lines 로 덧붙이고, 발급한 내부 확인서도 같은 곳에 둔다.
 외부용 확인서의 커밋먼트를 여는 c_salt(FR-CRT-05)는 내부 확인서 보관소의 별도 파일(commitment_salts.jsonl,
 {cert_hash, c_salt})에만 둔다. 판정 기록·읽기 API·텔레메트리에는 넣지 않는다.
 
-저장 형식(저장소 판 2, R1-M13·R2-M5)
-  - 모든 줄을 저장소 열쇠(core 상태 폴더 keys/store_key.json, AES-256-GCM)로 봉인한다(backend.common.sealed).
-    이전 판이 쓴 평문 줄(판 1)은 읽기만 한다. 디스크에 쓰는 저장소는 열쇠 없이 만들지 않는다(기동 거부).
+저장 형식(저장소 판 3)
+  - 파일 종류별로 순번과 직전까지의 해시를 봉인하고, 마지막 위치를 별도로 봉인한다.
+    기동 시 모든 조각을 검증한다. 판 1·2는 읽고 다음 쓰기부터 판 3 사슬에 포함한다.
   - 파일이 ROTATE_BYTES 를 넘으면 audit-000001.jsonl 처럼 번호를 붙여 넘기고 새 audit.jsonl 에 이어 쓴다.
   - 기동 때 한 번 모든 조각을 읽어 메모리 색인(시각·참조값·처리·코드·목적지·경로·파일·위치)을 만든다.
     읽기 API(core GET /v1/verdicts, /v1/verdicts/{request_ref})는 색인으로 고른 줄만 위치로 읽어 연다.
@@ -16,15 +16,17 @@ JSON Lines 로 덧붙이고, 발급한 내부 확인서도 같은 곳에 둔다.
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from backend.common.canonical import hash_obj
+from backend.common.canonical import hash_obj, sha256_hex
+from backend.common.filelock import atomic_write
 from backend.common.schema import check as schema_check
-from backend.common.sealed import StoreKey, open_row, seal
+from backend.common.sealed import STORE_VERSION, SealedError, StoreKey, open_row, seal
 
 VERDICTS_FILE = "audit.jsonl"  # 이전 판과 같은 활성 파일 이름(가이드의 감사 기록 확인 명령 호환)
 CERTIFICATES_FILE = "certificates.jsonl"
@@ -32,6 +34,15 @@ COMMITMENT_SALTS_FILE = "commitment_salts.jsonl"
 KINDS = {VERDICTS_FILE: "verdict", CERTIFICATES_FILE: "certificate", COMMITMENT_SALTS_FILE: "commitment-salt"}
 MAX_LIST = 200
 ROTATE_BYTES = 4 * 1024 * 1024
+GENESIS = "0" * 64
+
+
+@dataclass(frozen=True)
+class RowLocation:
+    segment: int
+    offset: int
+    length: int
+    digest: str
 
 
 @dataclass(frozen=True)
@@ -42,18 +53,16 @@ class IndexEntry:
     codes: tuple[str, ...]
     dest_id: str | None
     path_mode: str | None
-    segment: str
-    offset: int
-    length: int
+    location: RowLocation | None
 
     def matches(self, action: str | None, code: str | None, dest_id: str | None, path_mode: str | None, since: float | None) -> bool:
         return not ((action and self.action != action) or (code and code not in self.codes) or (dest_id and self.dest_id != dest_id)
                     or (path_mode and self.path_mode != path_mode) or (since is not None and self.ts < since))
 
 
-def _entry(record: dict, segment: str, offset: int, length: int) -> IndexEntry:
+def _entry(record: dict, location: RowLocation | None = None) -> IndexEntry:
     return IndexEntry(float(record["ts"]), record.get("request_ref"), record["action"], tuple(record.get("codes", [])),
-                      record.get("dest_id"), record.get("path_mode"), segment, offset, length)
+                      record.get("dest_id"), record.get("path_mode"), location)
 
 
 class VerdictStore:
@@ -69,9 +78,16 @@ class VerdictStore:
         self._certs: deque[dict] = deque(maxlen=keep_in_memory)
         self._index: list[IndexEntry] = []
         self._by_ref: dict[str, IndexEntry] = {}
+        self._heads = {name: (0, GENESIS) for name in KINDS}
+        self._active_numbers = dict.fromkeys(KINDS, 1)
+        self._pending: dict[str, tuple[RowLocation, RowLocation] | tuple[dict, str]] = {}
+        self._write_failed = False
         if directory is not None:
             directory.mkdir(parents=True, exist_ok=True)
-            self._build_index()
+            for name in KINDS:
+                for obj, location in self._scan(name):
+                    if name == VERDICTS_FILE:
+                        self._index_record(obj, location)
 
     # 조각 파일 -----------------------------------------------------------------
 
@@ -88,57 +104,99 @@ class VerdictStore:
         active = self._dir / name
         if not active.exists() or active.stat().st_size < self._rotate:
             return
-        stem = name[: -len(".jsonl")]
-        number = len(self._segments(name))
-        target = self._dir / f"{stem}-{number:06d}.jsonl"
-        while target.exists():
-            number += 1
-            target = self._dir / f"{stem}-{number:06d}.jsonl"
-        active.rename(target)
-        if name == VERDICTS_FILE:
-            self._index = [e if e.segment != name else IndexEntry(e.ts, e.request_ref, e.action, e.codes, e.dest_id, e.path_mode, target.name, e.offset, e.length)
-                           for e in self._index]
-            self._by_ref = {e.request_ref: e for e in self._index if e.request_ref}
+        active.rename(self._rotated(name, self._active_numbers[name]))
+        self._active_numbers[name] += 1
 
-    def _append(self, name: str, obj: dict) -> tuple[str, int, int] | None:
+    def _rotated(self, name: str, segment: int) -> Path:
+        assert self._dir is not None
+        return self._dir / f"{Path(name).stem}-{segment:06d}.jsonl"
+
+    def _head(self, name: str) -> Path:
+        assert self._dir is not None
+        return self._dir / f".{name}.head"
+
+    def _append(self, name: str, obj: dict) -> RowLocation | None:
         if self._dir is None:
             return None
         assert self._key is not None
-        self._rotate_if_needed(name)
-        line = (json.dumps(seal(self._key, KINDS[name], obj), separators=(",", ":")) + "\n").encode("utf-8")
-        path = self._dir / name
-        with path.open("ab") as f:
-            f.seek(0, 2)
-            offset = f.tell()
-            f.write(line)
-        return name, offset, len(line)
+        if self._write_failed:
+            raise SealedError("저장소 쓰기 실패 뒤 운영자 확인이 필요하다")
+        count, prev = self._heads[name]
+        row = seal(self._key, KINDS[name], obj, seq=count + 1, prev=prev)
+        line = (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8")
+        digest = sha256_hex(prev.encode("ascii") + line)
+        head = seal(self._key, f"{KINDS[name]}-head", {}, seq=count + 1, prev=digest)
+        try:
+            self._rotate_if_needed(name)
+            with (self._dir / name).open("ab") as f:
+                offset = f.tell()
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
+            atomic_write(self._head(name), json.dumps(head).encode("utf-8"))
+        except OSError:
+            self._write_failed = True
+            raise
+        self._heads[name] = count + 1, digest
+        return RowLocation(self._active_numbers[name], offset, len(line), sha256_hex(line))
 
-    def _open(self, name: str, raw: bytes) -> dict:
-        return open_row(self._key, KINDS[name], json.loads(raw.decode("utf-8")))
-
-    def _build_index(self) -> None:
-        for path in self._segments(VERDICTS_FILE):
+    def _scan(self, name: str):
+        count, prev = 0, GENESIS
+        head_path = self._head(name)
+        chained = False
+        segments = self._segments(name)
+        rotated = [int(p.stem.rsplit("-", 1)[1]) for p in segments if p.name != name]
+        active = rotated[-1] + 1 if rotated else 1
+        for path in segments:
+            segment = active if path.name == name else int(path.stem.rsplit("-", 1)[1])
             offset = 0
             with path.open("rb") as f:
                 for raw in f:
-                    if raw.strip():
-                        try:
-                            row = json.loads(raw.decode("utf-8"))
-                        except (UnicodeDecodeError, ValueError):
-                            offset += len(raw)
-                            continue  # 쓰다 끊긴 마지막 줄. 열쇠가 틀리거나 변조된 줄은 SealedError 로 기동하지 않는다
-                        record = open_row(self._key, KINDS[VERDICTS_FILE], row)
-                        entry = _entry(record, path.name, offset, len(raw))
-                        self._index.append(entry)
-                        if entry.request_ref:
-                            self._by_ref[entry.request_ref] = entry
+                    try:
+                        row = json.loads(raw)
+                    except (UnicodeError, ValueError):
+                        raise SealedError("저장소 행의 형식 오류") from None
+                    if not isinstance(row, dict):
+                        raise SealedError("저장소 행의 형식 오류")
+                    count += 1
+                    if row.get("store_version") == STORE_VERSION:
+                        chained = True
+                        if row.get("seq") != count or row.get("prev") != prev:
+                            raise SealedError("저장소 행의 순서 또는 사슬 해시 불일치")
+                    elif chained:
+                        raise SealedError("사슬 뒤의 이전 형식 행")
+                    prev = sha256_hex(prev.encode("ascii") + raw)
+                    yield open_row(self._key, KINDS[name], row), RowLocation(segment, offset, len(raw), sha256_hex(raw))
                     offset += len(raw)
+        if head_path.exists():
+            head = json.loads(head_path.read_bytes())
+            if head.get("store_version") != STORE_VERSION or (head.get("seq"), head.get("prev")) != (count, prev):
+                raise SealedError("저장소 사슬의 마지막 위치 불일치")
+            open_row(self._key, f"{KINDS[name]}-head", head)
+        elif chained:
+            raise SealedError("저장소 사슬의 마지막 표식 누락")
+        self._heads[name] = count, prev
+        self._active_numbers[name] = active
 
-    def _read(self, entry: IndexEntry) -> dict:
+    def _read(self, name: str, location: RowLocation) -> dict:
         assert self._dir is not None
-        with (self._dir / entry.segment).open("rb") as f:
-            f.seek(entry.offset)
-            return self._open(VERDICTS_FILE, f.read(entry.length))
+        path = self._dir / name if location.segment == self._active_numbers[name] else self._rotated(name, location.segment)
+        with path.open("rb") as f:
+            f.seek(location.offset)
+            raw = f.read(location.length)
+        if sha256_hex(raw) != location.digest:
+            raise SealedError("색인 위치에서 읽은 행의 해시 불일치")
+        return open_row(self._key, KINDS[name], json.loads(raw))
+
+    def _read_verdict(self, entry: IndexEntry) -> dict:
+        assert entry.location is not None
+        return self._read(VERDICTS_FILE, entry.location)
+
+    def _index_record(self, obj: dict, location: RowLocation) -> None:
+        entry = _entry(obj, location)
+        self._index.append(entry)
+        if entry.request_ref:
+            self._by_ref[entry.request_ref] = entry
 
     # 쓰기 ---------------------------------------------------------------------
 
@@ -150,17 +208,38 @@ class VerdictStore:
                 return
             where = self._append(VERDICTS_FILE, record)
             assert where is not None
-            entry = _entry(record, *where)
-            self._index.append(entry)
-            if entry.request_ref:
-                self._by_ref[entry.request_ref] = entry
+            self._index_record(record, where)
 
-    def store_certificate(self, cert: dict, c_salt_hex: str | None = None) -> None:
+    def store_certificate(self, cert: dict, c_salt_hex: str | None = None, *, pending: bool = False) -> None:
         with self._lock:
+            cert_row = self._append(CERTIFICATES_FILE, cert)
             self._certs.append(cert)
-            self._append(CERTIFICATES_FILE, cert)
             if c_salt_hex is not None:
-                self._append(COMMITMENT_SALTS_FILE, {"cert_hash": hash_obj(cert), "c_salt": c_salt_hex})
+                cert_hash = hash_obj(cert)
+                salt_row = self._append(COMMITMENT_SALTS_FILE, {"cert_hash": cert_hash, "c_salt": c_salt_hex})
+                if pending:
+                    self._pending[cert_hash] = (cert_row, salt_row) if cert_row and salt_row else (cert.copy(), c_salt_hex)
+
+    def commitment_opening(self, cert_hash: str) -> tuple[dict | None, str | None]:
+        with self._lock:
+            rows = self._pending.get(cert_hash)
+            if rows is None:
+                return None, None
+            cert, salt = rows
+            if isinstance(cert, dict):
+                return cert, salt
+            try:
+                cert = self._read(CERTIFICATES_FILE, cert)
+                salt = self._read(COMMITMENT_SALTS_FILE, salt)
+                if hash_obj(cert) == cert_hash == salt.get("cert_hash"):
+                    return cert, salt["c_salt"]
+            except (SealedError, OSError, ValueError, KeyError, TypeError):
+                pass
+            return None, None
+
+    def release_opening(self, cert_hash: str) -> None:
+        with self._lock:
+            self._pending.pop(cert_hash, None)
 
     # 읽기 ---------------------------------------------------------------------
 
@@ -179,7 +258,7 @@ class VerdictStore:
         if self._dir is None:
             with self._lock:
                 rows = list(self._memory)
-            out = [r for r in reversed(rows) if _entry(r, "", 0, 0).matches(action, code, dest_id, path_mode, since)]
+            out = [r for r in reversed(rows) if _entry(r).matches(action, code, dest_id, path_mode, since)]
             return out[:want]
         with self._lock:
             picked: list[IndexEntry] = []
@@ -188,7 +267,7 @@ class VerdictStore:
                     picked.append(e)
                     if len(picked) >= want:
                         break
-            return [self._read(e) for e in picked]
+            return [self._read_verdict(e) for e in picked]
 
     def get(self, request_ref: str) -> dict | None:
         if self._dir is None:
@@ -196,18 +275,14 @@ class VerdictStore:
                 return next((r for r in reversed(self._memory) if r["request_ref"] == request_ref), None)
         with self._lock:
             entry = self._by_ref.get(request_ref)
-            return self._read(entry) if entry else None
+            return self._read_verdict(entry) if entry else None
 
     def rows(self, name: str) -> list[dict]:
         """보관 파일 하나(조각 포함)를 모두 열어 돌려준다. 감사 도구·시험용(읽기 API 는 쓰지 않는다)."""
         if self._dir is None:
             return list(self._memory) if name == VERDICTS_FILE else list(self._certs) if name == CERTIFICATES_FILE else []
         with self._lock:
-            out = []
-            for path in self._segments(name):
-                with path.open("rb") as f:
-                    out += [self._open(name, raw) for raw in f if raw.strip()]
-            return out
+            return [obj for obj, _ in self._scan(name)]
 
     def certificates(self) -> list[dict]:
         return list(self._certs)

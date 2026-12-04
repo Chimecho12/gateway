@@ -108,7 +108,9 @@ def require_delegation(request: Request) -> None:
     if runtime.delegation is None:
         raise HTTPException(status_code=503, detail="delegation ring missing")
     try:
-        runtime.delegation.verify(request.headers.get(delegation.HEADER))
+        path = request.scope["raw_path"]
+        query = request.scope["query_string"]
+        runtime.delegation.verify(request.headers.get(delegation.HEADER), path + (b"?" + query if query else b""))
     except delegation.DelegationError as exc:
         raise HTTPException(status_code=401, detail=f"delegation {exc.reason}") from exc
 
@@ -140,7 +142,7 @@ async def chat(request: Request):
         cert_profile=request.headers.get("x-n2sf-certificate-profile"),
     )
     try:  # 인증을 본문 읽기보다 먼저(R2-M5). 실패면 본문을 읽지 않고 파이프라인이 B-AUT 로 기록한다
-        runtime.pipeline.verifier.verify(meta.authorization)
+        runtime.pipeline.verifier.verify_terminal(meta.authorization, meta.terminal_id)
         body = await request.body()
     except AuthError:
         body = b""

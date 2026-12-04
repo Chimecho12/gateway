@@ -47,15 +47,23 @@ r2-dev-a·b·c 에서 열쇠 파일(기관 공용 경계 키, 저장소 봉인 �
 
 1. 모든 VM 에서 서비스를 내린다(`docker compose down`). gw 는 서비스 → 저장소 닫기 순서.
 2. 관리 PC 에서 새 폴더로 provision 하고 VM 별로 나눈다: `python -m lab.tools.provision --out state_new` → `python -m lab.tools.vm_state split --master state_new --out dist_state` → `python -m lab.tools.vm_state check --root dist_state`.
-3. 각 VM 의 옛 `state/` 를 통째로 옮겨 두고(`mv state state_old`), `dist_state/<vm>/` 을 `state/` 로 복사한다. Linux VM 에서는 컨테이너가 uid 10001 로 돌므로 쓰기 폴더의 소유자를 맞춘다: gw `sudo chown -R 10001:10001 state/policy_live state/control_data state/runtime secure/s_plain`, relay·node `sudo chown -R 10001:10001 state/obs state/runtime`.
+3. 각 VM 의 옛 `state/` 를 통째로 옮겨 두고(`mv state state_old`), `dist_state/<vm>/` 을 `state/` 로 복사한다. gw에서 `sudo mkdir -p secure/sealed_audit`를 실행한다. Linux VM 에서는 컨테이너가 uid 10001 로 돌므로 쓰기 폴더의 소유자를 맞춘다. gw `sudo chown -R 10001:10001 state/policy_live state/control_data state/runtime secure/sealed_audit`, relay·node `sudo chown -R 10001:10001 state/obs state/runtime`.
 4. 이미지를 다시 만들고(`docker compose build`) 모든 VM 을 같은 판으로 함께 올린다. 한 VM 만 새 판이면 서명·형식이 맞지 않아 닫힌다(실패는 외부로 보내지 않는다).
-5. 옛 `state_old/` 와 옛 원문 저장소는 확인 뒤 지운다. 옛 정책 묶음·상태 파일을 새 폴더로 복사하지 않는다(낮은 발행 번호·사슬 없는 파일은 거부되거나 정지만 적용된다).
+
+서비스 이미지의 기본 목표는 `runtime`이다. 단말 실습은 `terminal`, C08 실습은 릴레이의 `relay-test`에서만 실행한다. 실습을 마친 릴레이에는 `N2SF_RELAY_TARGET=runtime`, `N2SF_RELAY_IMAGE=n2sf-relay:local`로 서비스 이미지를 지정한다. 시험 발급·프로비저닝은 관리 호스트에서 실행한다.
+
+기존 감사 폴더의 행을 계속 읽으려면 기존 봉인 열쇠와 함께 `S_STORE`로 기존 경로를 지정한다. 3판 사슬과 마지막 표식은 함께 보관한다. 새 열쇠를 발급한 환경에서는 새 감사 폴더를 사용한다. core·pathmon·control은 정지·재개 파일을 함께 쓰며, 묶음 및 재개 서명은 각 공개키로 검증한다.
+
+Keycloak의 개발 모드, 내장 DB, 공개 클라이언트의 직접 비밀번호 발급은 `iam` 실습 설정이다. 운영 발급자의 서명 키 지문은 독립 경로로 받아 고정한다. 검증 스크립트는 지정된 지문을 대조하고 다른 지문을 주면 같은 서명 토큰이 거부되는지 확인한다.
+5. 전환을 확인하고 조직의 보존 절차에 따라 `state_old/`와 이전 감사 저장소를 보관한다. 예전 감사 파일을 읽는 동안에는 이전 봉인 열쇠가 필요하다.
 
 ## 다중 VM 모의(실제 VM 이 아님)
 
 `bash scripts/multivm_sim.sh` 는 이 PC 의 Docker Desktop 한 대에서 VM 하나를 compose 프로젝트 하나(`n2sf-sim-gw`·`-term`·`-relay`·`-node`)로 흉내 낸다. VM 덮어쓰기(`vm/<vm>/compose.override.yml`)와 `.env.example` 은 그대로 쓰고, `vm/sim/<vm>.yml` 이 macvlan 망만 같은 대역·고정 IP 의 Docker **internal 브리지**로 바꾼다(Docker Desktop 의 macvlan 은 호스트 LAN·VirtualBox 망에 붙지 않는다). 각 프로젝트에는 `vm_state split` 으로 나눈 그 VM 의 상태 폴더만 붙고, 스크립트가 다른 VM·관리 PC 의 열쇠가 없음을 확인한 뒤 모의 위에서 22건을 돌린다. `guard.nft` 는 gw 호스트를 흉내 낸 NET_ADMIN 컨테이너(같은 NIC 이름, 포워딩 켬)에 `nft -c -f` 로 검사하고 실제로 적용해 허용·금지 흐름을 probe 로 확인한다.
 
 모의와 실제 VM 의 차이: 커널·VM 이 하나(Docker Desktop 의 WSL2 VM)이고, VirtualBox 어댑터·macvlan·무차별 모드·NAT 포트 전달·시계 차이·VM 별 디스크 암호화가 없다. 모의의 internal 브리지는 대역 밖 주소의 넘기기를 Docker 가 먼저 막으므로, guard 자체의 넘기기 차단은 internal 이 아닌 두 망(NAT 자리, 새 NIC 자리)에서 따로 보인다. gw 호스트 모의의 netfilter 는 앱 컨테이너 경로에 끼지 않는다(실제 VM 에서도 macvlan 주소는 호스트 netfilter 를 지나지 않는다). 실제 VM 검증은 `virtualbox/` 와 VM 별 README 의 순서를 따른다.
+
+`vm/sim/guard.yml`의 NET_ADMIN 컨테이너는 호스트 방화벽 규칙을 확인하는 모의 전용이다. A01은 별도의 앱 경로에서 확인한다.
 
 ## 고친 여섯 곳
 

@@ -6,9 +6,11 @@ import banned from "./claims_banned.json";
 export const CLAIMS = {
   ohttpScope: "기본 정책은 외부 AI 송신에 OHTTP 를 요구한다. 평문·OHTTP 단독 경로는 서명된 실험 정책과 실험자 역할을 요구한다.",
   ohttpEffect:
-    "조건 C1~C4(부록 9) 아래에서, 경로 ③ 의 외부 노드는 외부용 확인서 v2(공용 경계 키 서명, 기관 식별 필드는 커밋먼트 안)만 받아 O01 은 관측 기준 2판으로 기준 충족이다(1판 기준으로는 공용 경계 키 ID 와 운반 헤더가 세져 미충족). 같은 조건의 귀속 실험에서 O2 의 a 는 1/N 근처(구간이 1/N 포함), 현행 확인서 O1 은 1 에 가까웠다.",
+    "O01 라이브는 기관 한 곳(N=1)의 필드 관측이다. 1판에서 ③이 미충족인 결과를 확인한 뒤 기관 식별 정의를 조정해 같은 기록이 2판에서 충족으로 바뀌었다.",
+  attribution:
+    "조건 C1~C4의 단일 프로세스 실험에서 합성 기관 두 곳이 같은 모의 시계로 번갈아 보냈다. 값 정확 일치 빈도표와 무작위 동률 해소를 사용한 O2 귀속 정확도는 우연 수준에 가까웠다. 시각·크기·순서·내용을 이용한 귀속은 실험 범위 밖이다. O1은 별도 실험 노드에서 측정했다.",
   anonymitySet:
-    "외부용 확인서의 공용 경계 키는 승인된 기관 수(익명 집합 N)만큼만 가린다. N 이 작거나 한 기관만 쓰면 가림 효과가 없다. 클라이언트 익명 인증(Privacy Pass 등)은 범위 밖이다.",
+    "조건 C1~C4에서 같은 공용 경계 키를 쓰는 승인 기관 수가 익명 집합 N이다. N이 작으면 후보 집합이 작고 N=1이면 기관을 가릴 수 없다. 클라이언트 익명 인증(Privacy Pass 등)은 범위 밖이다.",
   ohttpEnd: "OHTTP 보호는 AI 쪽 OHTTP 게이트웨이가 캡슐을 여는 곳에서 끝난다. 그 뒤 노드 처리는 확인서·처리 증거 대조(경로 ③)로만 확인한다.",
   inside: "실습의 기관 내부 구간에는 N2SF 통제를 적용한다. mTLS는 발표 이후 적용 항목이다.",
   controlScope: "관제가 통제하는 것은 기관 쪽 송신 정책과 키·릴레이 선택뿐이다. 릴레이와 노드는 기관이 통제하지 않는다.",
@@ -17,7 +19,7 @@ export const CLAIMS = {
   localLimit:
     "로컬 모드(scripts/local_up.sh)는 단말·서비스·시험 발급자 열쇠가 한 호스트에 있다. 역할 통제는 호스트 사용자에 대한 보호가 아니며, 영역 분리는 Docker·VM 배치에서만 시험한다.",
   delivery:
-    "관제는 판정 경로가 아니다. 텔레메트리는 버릴 수 있고 버린 건수를 사유별로 보인다. 목적지 정지를 일으키는 반입 차단 이벤트만 요청 처리 안에서 바로 보낸다.",
+    "PC02는 core 가 목적지를 먼저 정지한 뒤 관제 이벤트를 보낸다. 관제 연결에 실패해도 정지는 적용된다. 전송 실패 건수는 사유별로 표시한다.",
 } as const;
 
 /** 근거를 넘는 표현. 화면·문서에 쓰지 않는다. */
@@ -26,5 +28,12 @@ export const BANNED_PATTERNS: readonly RegExp[] = banned.patterns.map((p) => new
 
 /** 문장에서 찾은 금지 표현(문구 또는 정규식 원문). */
 export function overclaims(text: string): string[] {
-  return [...BANNED_PHRASES.filter((w) => text.includes(w)), ...banned.patterns.filter((_, i) => BANNED_PATTERNS[i]!.test(text))];
+  const condition = new RegExp(banned.condition, "u");
+  const sentences = text.split(/\r?\n|[.!?](?=\s|$)/u);
+  const unqualified = sentences.filter((sentence) => !condition.test(sentence));
+  return [
+    ...BANNED_PHRASES.filter((w) => text.includes(w)),
+    ...banned.patterns.filter((_, i) => BANNED_PATTERNS[i]!.test(text)),
+    ...banned.conditional_patterns.filter((p) => unqualified.some((sentence) => new RegExp(p, "u").test(sentence))),
+  ];
 }
