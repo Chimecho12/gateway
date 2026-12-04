@@ -14,10 +14,11 @@ from backend.common import xcert
 from backend.common.delegation import RING_FILE as DELEGATION_RING_FILE
 from backend.common.delegation import DelegationVerifier
 from backend.common.policy import load_bundle
-from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
+from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher, floor_path, status_mark
 from backend.common.refs import InstitutionRefs
 from backend.common.replay import ReplayLedger, ledger_for
 from backend.common.sealed import StoreKey
+from backend.common.signing import KeyRing
 from backend.common.telemetry import TelemetryEmitter
 from backend.gateway.core.auth import OidcConfig, TokenVerifier
 from backend.gateway.core.certificate import CertificateIssuer
@@ -82,8 +83,8 @@ def _csv(value: str) -> tuple[str, ...]:
     return tuple(v.strip() for v in value.split(",") if v.strip())
 
 
-def oidc_config(state: Path) -> OidcConfig:
-    """환경 변수가 있으면 그것(실제 Keycloak), 없으면 provision 이 쓴 시험 발급자 값."""
+def oidc_config(state: Path, *, require_terminal: bool = False) -> OidcConfig:
+    """환경 변수가 있으면 그것(실제 Keycloak), 없으면 provision 이 쓴 시험 발급자 값. require_terminal 은 core 만 켠다."""
     local = read_json(state / "oidc" / "config.json")
     jwks_url = config.OIDC_JWKS_URL or None
     return OidcConfig(
@@ -95,7 +96,16 @@ def oidc_config(state: Path) -> OidcConfig:
         jwks=None if jwks_url else read_json(state / "oidc" / "jwks.json"),
         jwks_pins=_csv(config.OIDC_JWKS_PINS),
         jwks_allow_http=config.OIDC_JWKS_HTTP,
+        require_terminal=require_terminal,
     )
+
+
+def load_resume_ring(state: Path) -> KeyRing:
+    """목적지 재개 항목 검증 링(재개 전용 열쇠 POL-RESUME-01 공개키). 정책 묶음 서명 열쇠는 들어 있지 않다(R2-M4)."""
+    ring = load_ring(state / "rings" / config.RESUME_RING_FILE)
+    if ring.get("POL-ADMIN-01") is not None:
+        raise ValueError("재개 검증 링에 정책 묶음 서명 열쇠가 있다")
+    return ring
 
 
 def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
@@ -106,8 +116,8 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
     bundle = load_bundle(read_json(state / "policy" / "policy_bundle.json"), policy_ring)
     live = Path(config.POLICY_LIVE_DIR) if config.POLICY_LIVE_DIR else None
     status_path = (live or state / "policy") / STATUS_FILE
-    watch = BundleWatcher(live / BUNDLE_FILE, policy_ring, bundle) if live else None
-    policy = PolicyStore(bundle, policy_ring, status_path, watch)
+    watch = BundleWatcher(live / BUNDLE_FILE, policy_ring, bundle, floor_path(config.RUNTIME_DIR)) if live else None
+    policy = PolicyStore(bundle, load_resume_ring(state), status_path, watch, mark=status_mark(config.RUNTIME_DIR))
     store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR, load_store_key(state))
     telemetry = build_telemetry(state, "core")
     pipeline = GatewayPipeline(
@@ -121,7 +131,7 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
         issuer=CertificateIssuer(load_signing_key(state / "keys" / "inst_cert_signing.json"), refs,
                                  boundary_key=load_signing_key(state / "keys" / config.SHARED_BOUNDARY_KEY_FILE)),
         refs=refs,
-        verifier=TokenVerifier(oidc_config(state)),
+        verifier=TokenVerifier(oidc_config(state, require_terminal=config.OIDC_REQUIRE_TID)),
         importer=ImportJudge(load_ring(state / "rings" / "nodes.json"), NonceLedger(ledger=ledger("import-nonce", xcert.TIME_QUANTUM))),
         telemetry=telemetry,
         store=store,

@@ -30,7 +30,7 @@ from backend.common import http as safe_http
 from backend.common.binding import bytes_bucket
 from backend.common.canonical import canonical_json, hmac_hex, sha256_hex
 from backend.common.policy import PolicyBundle, load_bundle
-from backend.common.policy_live import BUNDLE_FILE, BundleWatcher
+from backend.common.policy_live import BUNDLE_FILE, BundleWatcher, floor_path
 from backend.common import xcert
 from backend.common.service import make_app
 from backend.gateway.egress.guard import TransportGuard, from_env, guarded_check
@@ -54,7 +54,7 @@ def parts() -> dict:
         ring = load_ring(config.STATE_DIR / "rings" / "policy.json")
         bundle = load_bundle(read_json(config.STATE_DIR / "policy" / "policy_bundle.json"), ring)
         live = Path(config.POLICY_LIVE_DIR) / BUNDLE_FILE if config.POLICY_LIVE_DIR else None
-        _parts["watch"] = BundleWatcher(live, ring, bundle)
+        _parts["watch"] = BundleWatcher(live, ring, bundle, floor_path(config.RUNTIME_DIR))  # 발행 번호 롤백 거부(R2-M4)
         _parts["boundary_ring"] = load_ring(config.STATE_DIR / "rings" / config.SHARED_BOUNDARY_RING_FILE)
         _parts["core_key"] = load_egress_key(config.STATE_DIR)
         _parts["telemetry"] = build_telemetry(config.STATE_DIR, "egress")

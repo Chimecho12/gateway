@@ -4,6 +4,9 @@
   - 요청 본문 상한(BodyLimit, 기본 512KiB)을 ASGI 단계에 둔다. Content-Length 가 상한을 넘거나 형식이 틀리면
     본문을 읽기 전에 413·400 으로 끊고, Content-Length 없이 스트림으로 오면 받은 바이트를 세다가 넘는 순간 413 으로 끊는다.
     앱이 본문을 읽지 않으면(예: core 가 인증 실패로 본문을 버림) 이 미들웨어도 읽지 않는다(R2-M5).
+  - 화면을 내는 서비스(control·pathmon)는 ui_headers=True 로 모든 응답에 보안 헤더를 붙인다(R1-L4).
+    정적 화면 응답은 backend.common.webui 가 화면용 CSP 를 직접 붙이고, 그 밖의 응답(JSON API·오류)에는
+    아무것도 불러오지 못하는 CSP(default-src 'none'; frame-ancestors 'none')를 붙인다.
 """
 from __future__ import annotations
 
@@ -82,7 +85,39 @@ class BodyLimit:
             await send(body)
 
 
-def make_app(title: str, *, max_body: int = MAX_BODY_BYTES, **kw: Any) -> FastAPI:
+API_SECURITY_HEADERS = (
+    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"x-frame-options", b"DENY"),
+)
+
+
+class SecurityHeaders:
+    """응답 시작 메시지에 없는 보안 헤더만 더한다(정적 화면이 붙인 화면용 CSP 는 그대로 둔다)."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def with_headers(message: dict) -> None:
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers", []))
+                present = {name.lower() for name, _ in headers}
+                headers += [(name, value) for name, value in API_SECURITY_HEADERS if name not in present]
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, with_headers)
+
+
+def make_app(title: str, *, max_body: int = MAX_BODY_BYTES, ui_headers: bool = False, **kw: Any) -> FastAPI:
     app = FastAPI(title=title, docs_url=None, redoc_url=None, openapi_url=None, **kw)
     app.add_middleware(BodyLimit, max_bytes=max_body)
+    if ui_headers:
+        app.add_middleware(SecurityHeaders)
     return app

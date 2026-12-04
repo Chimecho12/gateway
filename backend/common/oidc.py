@@ -14,6 +14,7 @@ core 와 control 이 같은 검증기를 쓴다(NFR-MAI-02). backend/gateway/cor
 - 역할 클레임 위치 기본값은 Keycloak 의 realm_access.roles 다.
 - 단말 결속(R1-L2): 토큰에 n2sf_tid 클레임이 있으면 Principal.terminal 로 돌려준다. core 는 요청의 단말 ID 헤더가
   이 값과 다르면 B-AUT 로 막는다. 클레임이 없는 토큰이면 단말 ID 는 자기 신고 값으로 기록한다.
+  require_terminal(N2SF_OIDC_REQUIRE_TID=1, core 만)이면 클레임이 없는 토큰과 단말 ID 헤더가 없는 요청도 B-AUT 다.
 """
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ class OidcConfig:
     role_claim: str = "realm_access.roles"
     jwks_pins: tuple[str, ...] = ()
     jwks_allow_http: bool = False
+    require_terminal: bool = False  # core 만: 사용자 토큰에 n2sf_tid 가 없거나 단말 ID 헤더와 다르면 B-AUT(R1-L2)
 
 
 class AuthError(Exception):

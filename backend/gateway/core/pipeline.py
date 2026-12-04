@@ -223,6 +223,8 @@ class GatewayPipeline:
         ctx.actor_ref = self.refs.actor_ref(principal.sub)
         if principal.terminal is not None and meta.terminal_id is not None and meta.terminal_id != principal.terminal:
             return self._stop(run, ctx, "block", ["B-AUT"], "terminal")  # 단말 ID 헤더가 토큰의 단말 클레임과 다름(R1-L2)
+        if self.verifier.config.require_terminal and (principal.terminal is None or meta.terminal_id != principal.terminal):
+            return self._stop(run, ctx, "block", ["B-AUT"], "terminal")  # 클레임 필수 설정에서 클레임·헤더 없음(R1-L2)
         run.done("pass")
 
         # 2 단말 상태(미확인 기록)

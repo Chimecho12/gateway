@@ -3,6 +3,8 @@
 # 이 VM 에서 띄우지 않는 서비스(terminal·relay·node)는 profiles 로 뺀다.
 # 사용: 저장소 루트 .env 에 COMPOSE_FILE=docker-compose.yml:deploy/vm/gw/compose.override.yml
 networks:
+  zone_b:  # VM 안 Docker 내부 브리지. 이름을 고정해 guard.nft 가 같은 브리지 안의 프레임만 허용하게 한다(R1-L8)
+    driver_opts: {com.docker.network.bridge.name: n2sf-zb}
   zone_a: !override
     driver: macvlan
     driver_opts: {parent: enp0s8}
@@ -28,10 +30,10 @@ services:
       relay_net: {ipv4_address: 10.20.1.10}
     extra_hosts: ["relay:10.20.1.20"]
   control:
-    ports: !reset []  # 관리망 주소 192.168.60.10:8087 로만 연다(NAT 어댑터로 내보내지 않음)
     networks: !override
       zone_b: {}
-      mgmt: {ipv4_address: 192.168.60.10}
+      mgmt: {ipv4_address: 192.168.60.10}  # 관리망 주소 192.168.60.10:8087 로만 연다(NAT 어댑터로 내보내지 않음)
+  control_gate: {profiles: [not-on-this-vm]}  # 단일 PC 용 공개 중계. VM 에서는 control 이 host-only 관리망에 직접 붙는다
   keycloak:
     networks: !override
       zone_a: {ipv4_address: 10.10.1.11}  # 단말 로그인

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable
 
 from backend.common.codes import control_of
-from backend.common.policy import PolicyBundle, effective_status, read_status
+from backend.common.policy import PolicyBundle, StatusMark, effective_status, read_status
 from backend.common.policy_live import append_status_locked
 from backend.common.schema import errors as schema_errors
 from backend.common.signing import KeyRing
@@ -242,7 +242,8 @@ class RiskRuleEngine:
     """규칙 평가. 닫는 동작은 바로 적용하고, 여는 동작은 제안만 쌓는다."""
 
     def __init__(self, policy: Callable[[], PolicyBundle], status_path: Path | None, ring: KeyRing,
-                 clock: Callable[[], float] = time.time, pc01_window: float = PC01_WINDOW) -> None:
+                 clock: Callable[[], float] = time.time, pc01_window: float = PC01_WINDOW, mark: StatusMark | None = None) -> None:
+        self.mark = mark if mark is not None else StatusMark()
         self.policy = policy
         self.status_path = status_path
         self.ring = ring
@@ -257,7 +258,7 @@ class RiskRuleEngine:
     def dest_status(self) -> dict[str, str]:
         bundle = self.policy()
         entries = read_status(self.status_path) if self.status_path else []
-        return effective_status(bundle, entries, self.ring)
+        return effective_status(bundle, entries, self.ring, self.mark)
 
     def _hit(self, rule_id: str, event: dict, code: str) -> dict:
         st = self.states[rule_id]
@@ -355,10 +356,11 @@ class RiskRuleEngine:
 
 class Pathmon:
     def __init__(self, policy: Callable[[], PolicyBundle], ring: KeyRing, status_path: Path | None,
-                 key_config: dict | None = None, clock: Callable[[], float] = time.time) -> None:
+                 key_config: dict | None = None, clock: Callable[[], float] = time.time, mark: StatusMark | None = None) -> None:
+        """ring 은 재개 검증 링(재개 전용 열쇠)이다(R2-M4)."""
         self.collector = EventCollector()
         self.aggregator = PathAggregator()
-        self.rules = RiskRuleEngine(policy, status_path, ring, clock)
+        self.rules = RiskRuleEngine(policy, status_path, ring, clock, mark=mark)
         self.policy = policy
         self.key_config = key_config or {}
         self._lock = threading.Lock()

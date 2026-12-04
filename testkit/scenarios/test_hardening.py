@@ -562,7 +562,7 @@ def _pc01_event(actor, ref, pv):
 def test_ht09_pc01_fires_once_per_actor_per_window(tmp_path):
     w = build_world(status_path=tmp_path / "policy_status.json")
     t = [1000.0]
-    mon = Pathmon(w.policy.current, KeyRing([w.policy_key.verify_key()]), tmp_path / "policy_status.json", clock=lambda: t[0])
+    mon = Pathmon(w.policy.current, KeyRing([w.resume_key.verify_key()]), tmp_path / "policy_status.json", clock=lambda: t[0])
     pv = w.policy.current().policy_version
     a, b = "1" * 64, "2" * 64
     for i in range(5):
@@ -617,7 +617,7 @@ def test_ht10_one_d_drf_suspends_even_when_the_queue_is_backed_up(tmp_path, monk
     tel = TelemetryEmitter("http://pathmon.test", "core", key=key, max_queue=1)
     monkeypatch.setattr(tel, "_ensure_worker", lambda: None)  # 큐가 비지 않는다(밀린 상황)
     w = build_world(status_path=tmp_path / "policy_status.json", telemetry=tel)
-    mon = Pathmon(w.policy.current, KeyRing([w.policy_key.verify_key()]), tmp_path / "policy_status.json",
+    mon = Pathmon(w.policy.current, KeyRing([w.resume_key.verify_key()]), tmp_path / "policy_status.json",
                   {"key_id": 1, "key_config_sha256": TEST_KEY_CONFIG_SHA256})
     calls = _receiver(monkeypatch, key, mon)
     out = send(w, _client(w), RuntimeSender(w, "model_swap"), "sess-ht10-0001")
@@ -764,7 +764,7 @@ def test_ht14_terminal_holds_no_issuer_secret_and_compose_does_not_mount_it(stat
             assert p.name != "issuer_key.json" and secret_d not in p.read_text(encoding="utf-8", errors="replace"), p
     compose = _yaml(ROOT / "docker-compose.yml")
     vols = [str(v) for v in compose["services"]["terminal"].get("volumes", [])]
-    assert vols == ["./state/terminal:/state:ro"]
+    assert vols == ["${N2SF_STATE_ROOT:-./state}/terminal:/state:ro"]  # 상태 폴더 위치만 바꿀 수 있다(검증 스크립트·다중 VM 모의)
     for override in (ROOT / "deploy").rglob("compose.override.yml"):
         doc = _yaml(override) or {}
         term = (doc.get("services") or {}).get("terminal") or {}
@@ -840,7 +840,7 @@ def test_ht15b_status_entries_need_the_status_purpose(tmp_path):
     pv = bundle.policy_version
     append_status(path, dest_id="ext-ai", status="suspended", reason_code="D-DRF", actor="pathmon", policy_version=pv)
     entry = append_status(path, dest_id="ext-ai", status="active", reason_code="APPROVED", actor="control:x", policy_version=pv, signer=key)
-    assert entry["typ"] == STATUS_TYP and json.loads(path.read_text(encoding="utf-8"))["status_version"] == "2"
+    assert entry["typ"] == STATUS_TYP and json.loads(path.read_text(encoding="utf-8"))["status_version"] == "3"
     assert effective_status(bundle, read_status(path), ring)["ext-ai"] == "active"
     # 판 1 파일: 정지는 효력이 있고, 용도 필드 없는 서명 재개는 효력이 없다
     legacy_active = sign_object(key, {k: v for k, v in strip_signature(entry).items() if k != "typ"})

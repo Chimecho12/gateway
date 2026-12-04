@@ -1,7 +1,8 @@
 # 단일 VM: 기존 22건 회귀 환경(docker-compose.yml) + 추가 컨테이너(pathmon 8086, control 8087, 선택 keycloak).
-# 이 덮어쓰기는 VM 호스트(실험자)에서 공격·관제 시나리오(bash scripts/attacks.sh docker)를 돌릴 때만 더한다.
-# core 를 127.0.0.1:8080 으로 연다. ops 망은 NAT(마스커레이드)를 끈 브리지라 core 가 이 망으로 밖에 나가지 못한다.
-# 22건 회귀(bash scripts/suite.sh docker)만 돌릴 때는 필요 없다(단말 컨테이너 안에서 돈다).
+# 선택: 호스트 도구로 core 를 직접 부를 때만 더한다(core 를 127.0.0.1:8080 으로 연다).
+# 22건(suite.sh docker)·공격(attacks.sh docker)·경로표(path_table.sh docker)는 이제 단말 컨테이너 안에서 보내고
+# control 은 127.0.0.1:8087(control_gate)로 보므로 이 덮어쓰기가 필요 없다(scripts/docker_check.sh 는 쓰지 않는다).
+# 주의: Docker Desktop 에서는 마스커레이드를 꺼도 ops 망에서 밖으로 나가는 연결이 막히지 않는다(r2-dev-c 실측).
 networks:
   ops:
     driver_opts:

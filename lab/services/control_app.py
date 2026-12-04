@@ -1,7 +1,8 @@
 """control: 관리망 제어(8087). 묶는 주소는 N2SF_CONTROL_BIND(기본 127.0.0.1, VM 에서는 관리망 주소)로 정한다.
 
 관리자 토큰(OIDC, core 와 같은 검증기)을 받아 정책 묶음을 보여 주고 목적지를 정지·재개한다.
-정지는 바로(닫는 방향), 재개는 작성자와 다른 관리자의 승인과 정책 서명 키 서명을 거쳐야 한다(FR-PTH-06, GOV-POL-01·03).
+정지는 바로(닫는 방향), 재개는 작성자와 다른 관리자의 승인과 재개 전용 열쇠(keys/resume_signing.json, POL-RESUME-01) 서명을
+거쳐야 한다(FR-PTH-06, GOV-POL-01·03). 정책 묶음 서명 열쇠는 control 에 없다(R2-M4): 묶음은 호스트 관리자 도구만 서명한다.
 판정 기록은 core 의 읽기 API 를 중계한다. 관리자 토큰은 core 로 넘기지 않는다: control 이 토큰을 검증한 뒤
 control 전용 위임 열쇠(keys/delegation_signing.json, CTL-DELEG-01)로 짧은 수명의 읽기 위임 주장(관리자 sub 의 HMAC 참조값,
 시각, nonce)을 서명해 x-n2sf-delegation 헤더로만 보낸다(R2-L3, backend.common.delegation).
@@ -12,7 +13,7 @@ control 전용 위임 열쇠(keys/delegation_signing.json, CTL-DELEG-01)로 짧�
   POST /v1/destinations/{dest_id}/suspend      정지(관리자)
   POST /v1/destinations/{dest_id}/resume       재개 요청 만들기(작성자) -> 승인 대기
   GET  /v1/approvals                           재개 요청과 이력
-  POST /v1/approvals/{proposal_id}/approve     승인(작성자와 다른 관리자, 정책 서명 키로 서명)
+  POST /v1/approvals/{proposal_id}/approve     승인(작성자와 다른 관리자, 재개 전용 열쇠로 서명)
   POST /v1/approvals/{proposal_id}/reject      거절
   GET  /v1/verdicts, /v1/verdicts/{ref}        core 판정 기록 중계(읽기 전용)
   GET  /v1/pathmon/{flow|requests|ohttp|rules|actions|alerts|delivery}, /v1/pathmon/requests/{ref}  pathmon 읽기 중계
@@ -38,17 +39,17 @@ from backend.common import http as safe_http
 from backend.common.observation import BANNER
 from backend.common.oidc import ADMIN_ROLE, AuthError, TokenVerifier
 from backend.common.policy import load_bundle
-from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
+from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher, floor_path, status_mark
 from backend.common.service import MAX_BODY_BYTES, make_app
 from backend.common.webui import StaticUI
 from backend.control.approvals import Actor, ApprovalBook, ApprovalError, actor_ref
 from backend.control.observations import ObservationStore
 from lab import config
-from lab.services.runtime import oidc_config
+from lab.services.runtime import load_resume_ring, oidc_config
 from lab.store import load_ring, load_signing_key, read_json
 
 MAX_UPLOAD = MAX_BODY_BYTES  # 수집기는 200건씩 나눠 올린다
-app = make_app("control")
+app = make_app("control", ui_headers=True)  # 모든 응답에 보안 헤더(R1-L4)
 _parts: dict = {}
 ui = StaticUI(Path(os.environ["N2SF_UI_DIR"]) if os.environ.get("N2SF_UI_DIR") else None, ("admin", "pathctl"))
 EXPERIMENTS = ("o01", "o01plus", "fr_tst_05", "path_comparison")
@@ -66,21 +67,21 @@ def parts() -> dict:
         ring = load_ring(state / "rings" / "policy.json")
         bundle = load_bundle(read_json(state / "policy" / "policy_bundle.json"), ring)
         live = Path(config.POLICY_LIVE_DIR) if config.POLICY_LIVE_DIR else None
-        watch = BundleWatcher(live / BUNDLE_FILE if live else None, ring, bundle)
+        data = Path(config.CONTROL_DATA)
+        watch = BundleWatcher(live / BUNDLE_FILE if live else None, ring, bundle, floor_path(data))
         if live:
             status_path = live / STATUS_FILE
         elif config.CORE_STATE:
             status_path = Path(config.CORE_STATE) / "policy" / STATUS_FILE
         else:
             raise RuntimeError("N2SF_POLICY_LIVE_DIR 또는 N2SF_CORE_STATE 가 필요하다")
-        key_path = Path(config.POLICY_SIGNING_KEY) if config.POLICY_SIGNING_KEY else state.parent / "admin" / "keys" / "policy_signing.json"
-        data = Path(config.CONTROL_DATA)
+        resume_key = load_signing_key(state / "keys" / config.RESUME_KEY_FILE)  # 없으면 관리 API 구성 실패(닫는 방향)
         _parts.update(
             watch=watch,
             verifier=TokenVerifier(oidc_config(state)),
             actor_key=base64.b64decode(read_json(state / "keys" / "actor_hmac.json")["key"]),
-            book=ApprovalBook(policy=watch.current, ring=ring, status_path=status_path, signer=lambda: load_signing_key(key_path),
-                              history_path=data / "approvals.jsonl"),
+            book=ApprovalBook(policy=watch.current, ring=load_resume_ring(state), status_path=status_path, signer=lambda: resume_key,
+                              history_path=data / "approvals.jsonl", mark=status_mark(data)),
             observations=ObservationStore(data / "observations.jsonl"),
             delegation_key=load_signing_key(state / "keys" / delegation.KEY_FILE),
         )
@@ -129,7 +130,8 @@ async def policy(request: Request):
     b = p["watch"].current()
     status = p["book"].destinations()
     return {
-        "policy_version": b.policy_version, "scope_version": b.scope_version, "bundle_hash": b.bundle_hash, "signer_key_id": b.signer_key_id,
+        "policy_version": b.policy_version, "issue": b.issue, "scope_version": b.scope_version, "bundle_hash": b.bundle_hash,
+        "signer_key_id": b.signer_key_id,
         "transport": {"mode": b.transport.get("mode"), "relays": b.transport.get("relays", []), "key_pins": b.transport.get("key_pins", []),
                       "padding": b.transport.get("padding"), "unencapsulated_response": b.transport.get("unencapsulated_response")},
         "experiments": b.experiments, "auto_rules": b.auto_rules,

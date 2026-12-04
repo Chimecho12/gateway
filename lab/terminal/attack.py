@@ -7,8 +7,10 @@
   python -m lab.terminal.attack wait ext-ai suspended        control 에서 목적지 상태가 바뀔 때까지 기다림
   python -m lab.terminal.attack resume ext-ai               작성자 요청 → 같은 계정 승인 거부 확인 → 다른 관리자 승인
   python -m lab.terminal.attack pc01                        정책 ohttp_required 에서 평문 → B-PTH, 판정 기록·관제 경보의 정책 버전 확인
+  python -m lab.terminal.attack pc01 --phase send|check     docker 모드: 보내기는 단말 컨테이너, 확인은 호스트(control 127.0.0.1:8087)
   python -m lab.terminal.attack table --out docs/path_comparison.md
-결과 한 줄씩을 .run/attacks/results.jsonl 에 남긴다(표 만들기용, 원문 없음).
+결과 한 줄씩을 .run/attacks/results.jsonl 에 남긴다(표 만들기용, 원문 없음). N2SF_ATTACK_RESULTS 로 바꿀 수 있고, "-" 이면
+"N2SF-RESULT " 로 시작하는 줄로 표준 출력에 낸다(읽기 전용 단말 컨테이너 안에서 돌 때, 호스트 스크립트가 받아 파일에 덧붙임).
 토큰은 단말 밖에서 발급해 환경 변수로만 받는다(R2-H1): N2SF_TOKEN(사용자), N2SF_TOKEN_EXPERIMENTER(경로 ①·②),
 N2SF_TOKEN_ADMIN(control 읽기·승인), N2SF_TOKEN_ADMIN_AUTHOR(같은 계정 승인 거부 확인). 없으면 분명한 오류로 끝낸다.
 PC01 경보는 사용자 참조값별로 창마다 한 번만 발화하므로(R2-L6) 이 요청이 묶였으면 경보의 last_request_ref 로 확인한다.
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -27,7 +30,9 @@ from lab import config
 from lab.terminal.client import MissingToken, Reply, Terminal, access_token
 from lab.terminal.scenarios import _summary
 
-RESULTS = Path(".run") / "attacks" / "results.jsonl"
+RESULTS_ENV = os.environ.get("N2SF_ATTACK_RESULTS", "")
+RESULTS = Path(RESULTS_ENV) if RESULTS_ENV and RESULTS_ENV != "-" else Path(".run") / "attacks" / "results.jsonl"
+RESULT_PREFIX = "N2SF-RESULT "
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,9 @@ def _request(t: Terminal) -> dict:
 
 
 def _record(row: dict) -> None:
+    if RESULTS_ENV == "-":
+        print(RESULT_PREFIX + json.dumps(row, ensure_ascii=False))
+        return
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
     with RESULTS.open("a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -136,9 +144,34 @@ def resume(dest: str) -> bool:
     return same.status_code == 403 and same_admin.status_code == 403 and ok.status_code == 200 and wait(dest, "active")
 
 
-def pc01() -> bool:
+def pc01_send() -> dict:
+    """정책 ohttp_required 에서 평문 요청을 보낸다(단말 쪽). 판정과 참조값을 PC01-send 줄로 남긴다."""
     t = Terminal()
     reply, ref, pv = _send(_request(t), "plain")
+    row = {"aid": "PC01-send", "path": "plain", "tag": None, "action": reply.action, "codes": reply.codes, "detected": True,
+           "expect": "BLOCK B-PTH", "ok": _matches(reply, "BLOCK", ("B-PTH",)), "request_ref": ref, "policy_version": pv,
+           "ts": round(time.time(), 3)}
+    _record(row)
+    print(f"PC01  보냄 경로 plain → {reply.action} {','.join(reply.codes)}  (정책 {pv})")
+    return row
+
+
+def _last_sent() -> dict | None:
+    if not RESULTS.exists():
+        return None
+    rows = [json.loads(line) for line in RESULTS.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return next((r for r in reversed(rows) if r.get("aid") == "PC01-send"), None)
+
+
+def pc01(phase: str = "all") -> bool:
+    if phase == "send":
+        return bool(pc01_send()["ok"])
+    sent = pc01_send() if phase == "all" else _last_sent()
+    if sent is None:
+        print("PC01  보낸 기록(PC01-send)이 없다")
+        return False
+    reply = Reply(0, sent["action"], sent["codes"], None)
+    ref, pv = sent["request_ref"], sent["policy_version"]
     record = _control("GET", f"/v1/verdicts/{ref}").json() if ref else {}
     hit = None
     for _ in range(25):
@@ -202,7 +235,8 @@ def main() -> None:
     w.add_argument("status", choices=["suspended", "active"])
     r = sub.add_parser("resume")
     r.add_argument("dest")
-    sub.add_parser("pc01")
+    pc = sub.add_parser("pc01")
+    pc.add_argument("--phase", default="all", choices=["all", "send", "check"])
     tb = sub.add_parser("table")
     tb.add_argument("--out", default="docs/path_comparison.md")
     a = ap.parse_args()
@@ -214,7 +248,7 @@ def main() -> None:
         if a.cmd == "resume":
             sys.exit(0 if resume(a.dest) else 1)
         if a.cmd == "pc01":
-            sys.exit(0 if pc01() else 1)
+            sys.exit(0 if pc01(a.phase) else 1)
     except MissingToken as exc:
         print(f"토큰 없음: {exc}", file=sys.stderr)
         sys.exit(2)

@@ -26,6 +26,9 @@ check term "docker-compose.yml:deploy/vm/term/compose.override.yml"
 check relay "docker-compose.yml:deploy/vm/relay/compose.override.yml"
 check node "docker-compose.yml:deploy/vm/node/compose.override.yml"
 check node+gpt2 "docker-compose.yml:deploy/vm/node/compose.override.yml:deploy/compose.gpt2.yml"
+# 다중 VM 모의(scripts/multivm_sim.sh): VM 덮어쓰기 그대로 + macvlan 을 브리지로 바꾸는 모의 덮어쓰기
+for v in gw term relay node; do check "$v+sim" "docker-compose.yml:deploy/vm/$v/compose.override.yml:deploy/vm/sim/$v.yml"; done
+check sim-guard "deploy/vm/sim/guard.yml"
 for v in gw term relay node; do
   echo "$v 서비스: $(compose "docker-compose.yml:deploy/vm/$v/compose.override.yml" --profile iam config --services 2>/dev/null | sort | paste -sd' ')"
 done

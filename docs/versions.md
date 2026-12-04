@@ -7,7 +7,7 @@
 | 구성요소 | 고정 판 | 고정 위치 | 라이선스 | 쓰임 |
 |---|---|---|---|---|
 | Keycloak | `quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3` | `docker-compose.yml`(keycloak, `--profile iam`) | Apache-2.0 | ICAM 모사(FR-LAB-01). 개발 모드(start-dev), realm `config/iam/n2sf-realm.json` |
-| Python 기반 이미지 | `python:3.12-slim` (색인 다이제스트 `sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016`, 2026-12-04 조회) | `Dockerfile`, `Dockerfile.node`(`--build-arg BASE=python:3.12-slim@sha256:...` 로 고정 가능) | PSF-2.0(Python), 이미지 안 Debian 패키지는 각자 | 모든 서비스 공통 |
+| Python 기반 이미지 | `python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b`(2026-12-04 에 받은 이미지의 저장소 다이제스트, `docker image inspect --format '{{.RepoDigests}}'`) | `Dockerfile`, `Dockerfile.node`(ARG BASE 기본값), `deploy/vm/sim/Dockerfile.nettools` | PSF-2.0(Python), 이미지 안 Debian 패키지는 각자 | 모든 서비스 공통. 실행 사용자 uid 10001(비root, R2-M7) |
 | Presidio | `presidio-analyzer==2.2.366` | `requirements-dlp.txt` | MIT | dlp-svc 선택 엔진(w2-dev-a). 설치하지 않아도 기본 시험 통과 |
 | 공개 소형 언어 모델 gpt2 | `openai-community/gpt2` 리비전 `607a30d783dfa663caf39e06633721c8d4cfcd7e`, `model.safetensors` SHA-256 `248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707`(548,105,171 바이트) | `backend/node/serving/engine.py` `PINS["gpt2"]` | MIT | 노드 서빙(FR-LAB-07), 승인 모델 해시 |
 | 공개 소형 언어 모델 distilgpt2 | `distilbert/distilgpt2` 리비전 `2290a62682d06624634c1f46a6ad5be0f47f38aa`, `model.safetensors` SHA-256 `e1ff18884359fe8beb795a5f414feb85a6ce3d929ad019c0d958c039d2b94a1b`(352,824,413 바이트) | `PINS["distilgpt2"]` | Apache-2.0 | R01 승인되지 않은 모델(D-DRF) |
@@ -43,4 +43,4 @@ python -m backend.node.serving.fetch distilgpt2 --out lab/models/hf/distilgpt2
 ## 라이선스 메모
 
 - gpt2(MIT)와 distilgpt2(Apache-2.0)는 모델 카드의 표기를 따랐다. 가중치는 저장소에 넣지 않으므로 재배포 의무는 생기지 않는다.
-- Keycloak realm 파일의 비밀번호는 시험용(TEST PASSWORD)이며 실제 운영에 쓰지 않는다.
+- Keycloak realm 파일에는 비밀번호가 없다(`${N2SF_KC_PW_*}` 자리표시자). provision 이 무작위 값으로 `state/iam/keycloak.env`(커밋하지 않음)를 만들고 가져오기 때 주입한다(R1-L3).

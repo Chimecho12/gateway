@@ -36,17 +36,17 @@ from fastapi.responses import JSONResponse
 from backend.common import http as safe_http
 from backend.common.canonical import sha256_hex
 from backend.common.policy import load_bundle
-from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher
+from backend.common.policy_live import BUNDLE_FILE, STATUS_FILE, BundleWatcher, floor_path, status_mark
 from backend.common.service import make_app
 from backend.common.telemetry import SENT_AT_HEADER, SIGNATURE_HEADER, SOURCE_HEADER, EventAuthenticator
 from backend.common.webui import StaticUI
 from backend.pathmon.monitor import Pathmon
 from lab import config
-from lab.services.runtime import ledger, load_event_keys
+from lab.services.runtime import ledger, load_event_keys, load_resume_ring
 from lab.store import load_ring, read_json
 
 MAX_EVENT_BYTES = 16 * 1024
-app = make_app("pathmon")
+app = make_app("pathmon", ui_headers=True)  # 모든 응답에 보안 헤더(R1-L4)
 _parts: dict = {}
 ui = StaticUI(Path(os.environ["N2SF_UI_DIR"]) if os.environ.get("N2SF_UI_DIR") else None, ("pathctl",))
 
@@ -61,11 +61,11 @@ def monitor() -> Pathmon:
         ring = load_ring(config.STATE_DIR / "rings" / "policy.json")
         bundle = load_bundle(read_json(config.STATE_DIR / "policy" / "policy_bundle.json"), ring)
         live = Path(config.POLICY_LIVE_DIR) if config.POLICY_LIVE_DIR else None
-        watch = BundleWatcher(live / BUNDLE_FILE if live else None, ring, bundle)
+        watch = BundleWatcher(live / BUNDLE_FILE if live else None, ring, bundle, floor_path(config.RUNTIME_DIR))
         status_path = (live / STATUS_FILE) if live else (Path(config.CORE_STATE) / "policy" / STATUS_FILE if config.CORE_STATE else None)
         kc = read_json(config.STATE_DIR / "ohttp_key_config.json")
         key = {"key_id": kc.get("key_id", config.OHTTP_KEY_ID), "key_config_sha256": sha256_hex(base64.b64decode(kc["key_config"]))}
-        _parts["mon"] = Pathmon(watch.current, ring, status_path, key)
+        _parts["mon"] = Pathmon(watch.current, load_resume_ring(config.STATE_DIR), status_path, key, mark=status_mark(config.RUNTIME_DIR))
     return _parts["mon"]
 
 

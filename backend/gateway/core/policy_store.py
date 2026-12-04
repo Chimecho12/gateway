@@ -10,13 +10,16 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from backend.common.policy import Destination, PolicyBundle, effective_status, read_status
+from backend.common.policy import Destination, PolicyBundle, StatusMark, effective_status, read_status
 from backend.common.policy_live import BundleWatcher
 from backend.common.signing import KeyRing
 
 
 class PolicyStore:
-    def __init__(self, bundle: PolicyBundle, ring: KeyRing, status_path: Path | None = None, bundle_watch: BundleWatcher | None = None) -> None:
+    def __init__(self, bundle: PolicyBundle, ring: KeyRing, status_path: Path | None = None, bundle_watch: BundleWatcher | None = None,
+                 mark: StatusMark | None = None) -> None:
+        """ring 은 재개 검증 링(재개 전용 열쇠)이다. mark 는 상태 사슬 잘라내기 감지 표식(R2-M4)."""
+        self._mark = mark if mark is not None else StatusMark()
         self._bundle = bundle
         self._ring = ring
         self._status_path = status_path
@@ -34,7 +37,7 @@ class PolicyStore:
             return self._current
         mtime = (lambda st: (st.st_mtime_ns, st.st_size))(self._status_path.stat()) if self._status_path.exists() else None
         if changed or mtime != self._mtime:
-            status = effective_status(self._bundle, read_status(self._status_path), self._ring)
+            status = effective_status(self._bundle, read_status(self._status_path), self._ring, self._mark)
             overrides = {d: s for d, s in status.items() if s != self._bundle.destinations[d].status}
             self._current = replace(self._bundle, status_overrides=overrides)
             self._mtime = mtime

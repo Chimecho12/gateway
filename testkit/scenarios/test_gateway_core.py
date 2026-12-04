@@ -298,7 +298,9 @@ def test_fl03_suspended_destination_is_b_apv_and_reactivation_needs_policy_signa
     append_status(status, dest_id="ext-ai", status="active", reason_code="MANUAL", actor="control:admin", policy_version=version, signer=SigningKey.generate("POL-ADMIN-01"))
     assert w.pipeline.evaluate(ok_body(c, session="sess-g000-0005")).codes == ["B-APV"]  # 정책 키가 아닌 서명은 무시
     append_status(status, dest_id="ext-ai", status="active", reason_code="MANUAL", actor="control:admin", policy_version=version, signer=w.policy_key)
-    assert w.pipeline.evaluate(ok_body(c, session="sess-g000-0006")).action == "PASS"
+    assert w.pipeline.evaluate(ok_body(c, session="sess-g000-0006")).codes == ["B-APV"]  # 정책 묶음 서명 열쇠의 재개도 무시(R2-M4)
+    append_status(status, dest_id="ext-ai", status="active", reason_code="MANUAL", actor="control:admin", policy_version=version, signer=w.resume_key)
+    assert w.pipeline.evaluate(ok_body(c, session="sess-g000-0007")).action == "PASS"
 
 
 def test_fl04_model_outside_approved_list_is_b_apv(world, client):

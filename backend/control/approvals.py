@@ -3,7 +3,8 @@
   정지(닫는 방향)   관리자(n2sf-admin)가 바로 적용한다. 서명 없이 상태 파일에 쓴다.
   재개(여는 방향)   작성자가 요청을 만들고, 다른 관리자가 승인해야 적용된다.
                     같은 계정이 작성과 승인을 함께 하면 거부한다(GOV-POL-01).
-                    승인되면 정책 서명 키로 서명한 재개 항목을 상태 파일에 쓴다(GOV-POL-03). core 는 서명 없는 재개를 무시한다.
+                    승인되면 재개 전용 열쇠(POL-RESUME-01)로 서명한 재개 항목을 상태 파일에 쓴다(GOV-POL-03, R2-M4).
+                    core 는 서명 없는 재개, 정책 묶음 서명 열쇠로 서명한 재개, 사슬에 맞지 않는 재개를 무시한다.
 이력은 추가만 하는 JSONL 이며 행위자는 HMAC 참조값으로만 남긴다(sub 원값 없음).
 """
 from __future__ import annotations
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from backend.common.policy import PolicyBundle, effective_status, read_status
+from backend.common.policy import PolicyBundle, StatusMark, effective_status, read_status
 from backend.common.policy_live import append_status_locked
 from backend.common.signing import KeyRing, SigningKey
 
@@ -43,7 +44,8 @@ def actor_ref(key: bytes, sub: str) -> str:
 
 class ApprovalBook:
     def __init__(self, *, policy: Callable[[], PolicyBundle], ring: KeyRing, status_path: Path, signer: Callable[[], SigningKey],
-                 history_path: Path | None = None, clock: Callable[[], float] = time.time) -> None:
+                 history_path: Path | None = None, clock: Callable[[], float] = time.time, mark: StatusMark | None = None) -> None:
+        self.mark = mark if mark is not None else StatusMark()
         self.policy = policy
         self.ring = ring
         self.status_path = status_path
@@ -76,7 +78,7 @@ class ApprovalBook:
         return rec
 
     def destinations(self) -> dict[str, str]:
-        return effective_status(self.policy(), read_status(self.status_path), self.ring)
+        return effective_status(self.policy(), read_status(self.status_path), self.ring, self.mark)
 
     @staticmethod
     def _require(actor: Actor, roles: tuple[str, ...]) -> None:

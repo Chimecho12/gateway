@@ -54,7 +54,7 @@ def test_ct01_schema_versions_are_published():
     assert v["dlp_request"] == "1.1" and v["dlp_response"] == "1.1"
     assert v["internal_certificate"] == "3" and v["external_certificate"] == "2"
     assert v["node_evidence"] == "1" and v["telemetry_event"] == "2"
-    assert v["policy_bundle"] == "3" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "2"
+    assert v["policy_bundle"] == "4" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "2"
 
 
 def test_ct02_code_dictionary_fills_only_confirmed_controls():
@@ -256,6 +256,9 @@ def test_ks01_each_service_directory_holds_only_its_own_keys(state):
     assert _private_ids(state / "terminal") == {"user-001"}
     assert _private_ids(state / "issuer") == {"TEST-ISSUER-01"}
     assert _private_ids(state / "admin") == {"POL-ADMIN-01"}
+    assert _private_ids(state / "control") == {"CTL-DELEG-01", "POL-RESUME-01"}  # 묶음 서명 열쇠는 control 에 없다(R2-M4)
+    for area in ("core", "pathmon", "control"):
+        assert [r["key_id"] for r in read_json(state / area / "rings" / config.RESUME_RING_FILE)] == ["POL-RESUME-01"]
     master = read_json(state / "core" / "keys" / "hmac_key.json")["key"]
     assert master not in json.dumps(read_json(state / "dlp" / "keys" / "dlp_hmac.json"))
     assert [r["key_id"] for r in read_json(state / "node" / config.SHARED_BOUNDARY_RING_FILE)] == [config.SHARED_BOUNDARY_KID]

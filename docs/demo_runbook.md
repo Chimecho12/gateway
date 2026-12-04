@@ -34,6 +34,39 @@ python -m lab.tools.issuer token --sub admin-002 --role n2sf-admin --ttl 3600   
 
 토큰은 화면의 입력 칸에 붙여 넣는다. 탭의 sessionStorage 에만 남고, 역할 판단은 매 요청 control 이 한다. Keycloak(--profile iam)을 쓰면 realm n2sf 의 관리자 계정으로 받은 액세스 토큰을 넣는다.
 
+### Keycloak 계정(--profile iam, R2-M1·R1-L3)
+
+렐름 `n2sf`(config/iam/n2sf-realm.json)에 네 계정이 있다. 비밀번호는 저장소에 없고, provision 이 무작위로 만든 `state/iam/keycloak.env`(커밋하지 않음)가 가져오기 때 주입한다. 이 값을 화면·로그·보고서에 옮기지 않는다.
+
+| 계정 | 역할 | 단말 클레임 `n2sf_tid` | 쓰임 |
+|---|---|---|---|
+| lab-user | n2sf-user | TERM-LAB-001 | 일반 단말 요청(A01 등) |
+| lab-experimenter | n2sf-user, n2sf-experimenter | TERM-LAB-001 | 서명된 실험 정책 구간의 평문 경로(C02·C06) |
+| lab-admin | n2sf-admin, n2sf-user | 없음 | 관리 대시보드, 재개 요청 작성(GOV-POL-01 작성자) |
+| lab-admin2 | n2sf-admin, n2sf-user | 없음 | 재개 승인(작성자와 다른 관리자) |
+
+토큰은 공개 클라이언트 `n2sf-terminal`(비밀번호 grant)로 받고, 대상(aud)은 `n2sf-gateway`, 역할은 `realm_access.roles` 다. Keycloak 은 단말 망(zone_a)에서만 닿으므로 terminal 컨테이너 안에서 받는다. 비밀번호는 표준 입력으로만 넘기고 토큰은 셸 변수로만 둔다.
+
+```bash
+export MSYS_NO_PATHCONV=1
+TID=$(docker compose --profile iam ps -q terminal)
+read -rs PW                                                        # 비밀번호(화면에 찍히지 않음)
+N2SF_TOKEN=$(printf '%s' "$PW" | docker exec -i "$TID" python3 -m lab.tools.kc_token token --user lab-user); unset PW
+export N2SF_TOKEN && docker exec -e N2SF_TOKEN "$TID" python3 -m lab.terminal.run A01
+```
+
+core 가 Keycloak 을 발급자로 쓰게 하려면 `N2SF_OIDC_ISSUER=http://keycloak:8080/realms/n2sf`, `N2SF_OIDC_AUDIENCE=n2sf-gateway`, `N2SF_OIDC_JWKS_URL=.../protocol/openid-connect/certs`, `N2SF_OIDC_JWKS_HTTP=1`, `N2SF_OIDC_JWKS_PINS=<python3 -m lab.tools.kc_token pins 출력>`, `N2SF_OIDC_REQUIRE_TID=1` 을 두고 띄운다. `bash scripts/iam_check.sh` 가 이 순서 전체(기동, 지문 고정, 네 계정 토큰, 판정·권한·재개 확인, 정리)를 한다. 관리자 계정은 단말 클레임이 없으므로 화면에서만 쓰고, 단말 요청에는 쓰지 않는다(REQUIRE_TID=1 이면 B-AUT).
+
+### Docker 로 띄워 두고 화면 보기
+
+```bash
+N2SF_KEEP_UP=1 bash scripts/docker_check.sh     # 검증(22·15·경로표) 뒤 내리지 않는다. 화면 http://127.0.0.1:8087/ui/admin/ , /ui/pathctl/
+python -m lab.tools.issuer token --state .run/docker_check/state/issuer --sub admin-001 --role n2sf-admin --ttl 3600
+bash scripts/docker_check.sh --down             # 끝나면 내리고 .run/docker_check 를 지운다
+```
+
+docker 모드에서는 control 만 호스트 127.0.0.1:8087 로 열린다(control_gate 중계). 경로 관제의 경계 내부 읽기 화면(8086)은 호스트에서 열리지 않는다.
+
 화면 개발 서버(선택): `cd frontend && npm run dev` → http://127.0.0.1:5173/admin/ , /pathctl/ (127.0.0.1 에만 묶이고 `/v1` 은 control 8087 로 넘긴다).
 
 끝내기: `bash scripts/local_down.sh`. 실험 정책을 바꿨으면 먼저 `python -m lab.tools.policy apply default --live state/policy_live`.
@@ -76,16 +109,13 @@ export N2SF_STATE="$PWD/state/terminal" N2SF_CORE_URL=http://127.0.0.1:8080 N2SF
 | 단일 VM(deploy/single-vm) | http://127.0.0.1:8087/ui/admin/ | http://127.0.0.1:8087/ui/pathctl/ | VM 안 또는 SSH 포트 전달 |
 | 경계 VM 안 | - | http://pathmon:8086/ui/pathctl/ (zone_b 안에서만) | 읽기만, 승인·시험 관측 없음 |
 
-공통 이미지(Dockerfile)에는 frontend/ 와 docs/ 가 들어가지 않는다. VM 에서 화면과 실험 결과를 보려면 호스트에서 `cd frontend && npm ci && npm run build` 를 한 뒤 control(과 pathmon)에 다음을 더한 override 를 쓴다(12/7 뒤 배포물에 넣을 항목).
+공통 이미지(Dockerfile)에는 frontend/ 와 docs/ 가 들어가지 않는다. `docker-compose.yml` 이 control·pathmon 에 `./frontend/dist:/ui:ro` 를 붙이므로, 호스트(또는 gw VM)에서 `cd frontend && npm ci && npm run build` 를 먼저 해 둔다. 실험 결과 표까지 보이려면 control 에 다음을 더한 override 를 쓴다.
 
 ```yaml
 services:
   control:
-    environment: {N2SF_UI_DIR: /ui, N2SF_EXPERIMENTS_DIR: /experiments}
-    volumes: ["./frontend/dist:/ui:ro", "./docs/observation:/experiments:ro"]
-  pathmon:
-    environment: {N2SF_UI_DIR: /ui}
-    volumes: ["./frontend/dist:/ui:ro"]
+    environment: {N2SF_EXPERIMENTS_DIR: /experiments}
+    volumes: ["./docs/observation:/experiments:ro"]
 ```
 
 시험 관측 기록은 실험자가 호스트에서 수집기로 모아 관리망 control 에 올린다(경계 VM 과 외부 VM 사이에 새 경로를 만들지 않는다).

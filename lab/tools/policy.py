@@ -10,8 +10,13 @@ config/policy/policy.json 원본에서 판을 만들고 정책 서명 키(state/
   python -m lab.tools.policy apply current_certificate   FR-CRT-09 O1 실험 판(실험자 요청에 한해 경로 ③ 에 현행 확인서)
   python -m lab.tools.policy apply gpt2                  공개 소형 언어 모델(고정 리비전 해시)을 승인 모델에 더한 판
   python -m lab.tools.policy apply ohttp_only gpt2       여러 판을 겹칠 수 있다
-  python -m lab.tools.policy apply default               운영 중 판을 지우고 기동 때 판으로 돌아감
+  python -m lab.tools.policy apply default               기동 때와 같은 내용의 판을 새 발행 번호로 서명해 씀
   python -m lab.tools.policy show
+
+발행 번호(R2-M4): 묶음마다 단조 증가 번호 issue 를 서명 대상에 넣는다. 새 번호는 관리자 폴더의 마지막 번호
+(admin/policy_issue.json), 운영 중 판, 기동 때 판의 번호 가운데 가장 큰 값 + 1 이다. core·egress·pathmon·control 은
+받은 번호보다 낮은 판과 파일 삭제(기동 때 판으로 되돌리기)를 롤백으로 보고 받지 않는다. 그래서 'default' 도 파일을
+지우지 않고 기동 때와 같은 내용(같은 policy_version)을 새 번호로 서명한다.
 """
 from __future__ import annotations
 
@@ -54,18 +59,34 @@ def build(source: dict, variants: list[str]) -> dict:
     return src
 
 
-def apply(state: Path, live: Path, variants: list[str], source: Path = SOURCE) -> dict | None:
+def _issue_of(path: Path) -> int:
+    try:
+        return int(read_json(path)["issue"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
+def next_issue(state: Path, live: Path) -> int:
+    """관리자 폴더의 마지막 번호, 운영 중 판, 기동 때 판 가운데 가장 큰 번호 + 1."""
+    return 1 + max(_issue_of(state / "admin" / config.POLICY_ISSUE_FILE), _issue_of(live / BUNDLE_FILE),
+                   _issue_of(state / "core" / "policy" / "policy_bundle.json"))
+
+
+def apply(state: Path, live: Path, variants: list[str], source: Path = SOURCE) -> dict:
     target = live / BUNDLE_FILE
     live.mkdir(parents=True, exist_ok=True)
-    if variants == ["default"] or not variants:
-        target.unlink(missing_ok=True)
-        return None
+    if variants == ["default"]:
+        variants = []
     kc = base64.b64decode(read_json(state / "egress" / "ohttp_key_config.json")["key_config"])
+    src = build(read_json(source), variants)
+    src["issue"] = next_issue(state, live)
     bundle = sign_bundle(load_signing_key(state / "admin" / "keys" / "policy_signing.json"),
-                         finalize_source(build(read_json(source), variants), {config.EXT_DEST: sha256_hex(kc)}))
+                         finalize_source(src, {config.EXT_DEST: sha256_hex(kc)}))
     tmp = target.with_name(target.name + ".tmp")
     tmp.write_text(json.dumps(bundle, ensure_ascii=False, indent=1), encoding="utf-8", newline="\n")
     os.replace(tmp, target)
+    counter = state / "admin" / config.POLICY_ISSUE_FILE
+    counter.write_text(json.dumps({"issue": bundle["issue"]}), encoding="utf-8", newline="\n")
     return bundle
 
 
@@ -83,11 +104,11 @@ def main() -> None:
             print("운영 중 판 없음(기동 때 판 사용)")
             return
         b = read_json(target)
-        print(f"{b['policy_version']} transport.mode={b['transport']['mode']} ohttp_only={b['experiments']['ohttp_only']} "
+        print(f"{b['policy_version']} issue={b['issue']} transport.mode={b['transport']['mode']} ohttp_only={b['experiments']['ohttp_only']} "
               f"current_certificate={b['experiments']['current_certificate']}")
         return
     bundle = apply(Path(a.state), live, a.variants)
-    print("기동 때 판으로 돌아갔습니다." if bundle is None else f"적용: {bundle['policy_version']} (transport.mode={bundle['transport']['mode']}, "
+    print(f"적용: {bundle['policy_version']} 발행 번호 {bundle['issue']} (transport.mode={bundle['transport']['mode']}, "
           f"ohttp_only={bundle['experiments']['ohttp_only']}, current_certificate={bundle['experiments']['current_certificate']})")
 
 

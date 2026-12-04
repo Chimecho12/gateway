@@ -150,7 +150,7 @@ def pathmon_mon(tmp_path):
     from testkit.fixtures import TEST_KEY_CONFIG_SHA256, build_world
 
     w = build_world(status_path=tmp_path / "policy_status.json", telemetry=TelemetryEmitter(None, "core"))
-    ring = KeyRing([w.policy_key.verify_key()])
+    ring = KeyRing([w.resume_key.verify_key()])
     return Pathmon(w.policy.current, ring, tmp_path / "policy_status.json", {"key_id": 1, "key_config_sha256": TEST_KEY_CONFIG_SHA256})
 
 

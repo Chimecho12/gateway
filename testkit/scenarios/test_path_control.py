@@ -143,7 +143,7 @@ def _event(stage="import", verdict="block", codes=("D-DRF",), source="core", **k
 @pytest.fixture()
 def mon_world(tmp_path):
     w = build_world(status_path=tmp_path / "policy_status.json", telemetry=TelemetryEmitter(None, "core"))
-    ring = KeyRing([w.policy_key.verify_key()])
+    ring = KeyRing([w.resume_key.verify_key()])  # 재개 검증은 재개 전용 링(R2-M4)
     mon = Pathmon(w.policy.current, ring, tmp_path / "policy_status.json", {"key_id": 1, "key_config_sha256": TEST_KEY_CONFIG_SHA256})
     return w, mon, ring
 
@@ -252,7 +252,7 @@ def test_pc02_r01_suspends_then_b_apv_then_signed_two_person_resume_passes(mon_w
     blocked = send(w, c, RuntimeSender(w), "sess-pc02-0002")
     assert blocked.action == "BLOCK" and blocked.codes == ["B-APV"]
 
-    book = ApprovalBook(policy=w.policy.current, ring=ring, status_path=tmp_path / "policy_status.json", signer=lambda: w.policy_key,
+    book = ApprovalBook(policy=w.policy.current, ring=ring, status_path=tmp_path / "policy_status.json", signer=lambda: w.resume_key,
                         history_path=tmp_path / "approvals.jsonl")
     author, approver = Actor("1" * 16, ("n2sf-user",)), Actor("2" * 16, ("n2sf-admin",))
     p = book.request_resume(author, "ext-ai", "확인")
@@ -260,7 +260,7 @@ def test_pc02_r01_suspends_then_b_apv_then_signed_two_person_resume_passes(mon_w
         book.approve(p["proposal_id"], Actor("1" * 16, ("n2sf-admin",)))
     assert e.value.code == "GOV-POL-01"
     done = book.approve(p["proposal_id"], approver)
-    assert done["status"] == "approved" and done["signature_key_id"] == w.policy_key.key_id
+    assert done["status"] == "approved" and done["signature_key_id"] == w.resume_key.key_id == "POL-RESUME-01"
     ok = send(w, c, RuntimeSender(w), "sess-pc02-0003")
     assert ok.action == "PASS"
 
@@ -277,13 +277,13 @@ def test_ct01_unsigned_resume_is_ignored_and_roles_are_enforced(mon_world, tmp_p
     entries.append({**entries[0], "seq": 2, "status": "active"})  # 서명 없는 재개
     path.write_text(json.dumps({"status_version": "1", "entries": entries}), encoding="utf-8")
     assert effective_status(w.policy.current(), read_status(path), ring)["ext-ai"] == "suspended"
-    book = ApprovalBook(policy=w.policy.current, ring=ring, status_path=path, signer=lambda: w.policy_key, history_path=tmp_path / "h.jsonl")
+    book = ApprovalBook(policy=w.policy.current, ring=ring, status_path=path, signer=lambda: w.resume_key, history_path=tmp_path / "h.jsonl")
     with pytest.raises(ApprovalError):
         book.suspend(Actor("3" * 16, ("n2sf-user",)), "ext-ai")
     with pytest.raises(ApprovalError):
         book.request_resume(Actor("3" * 16, ("guest",)), "ext-ai")
     p = book.request_resume(Actor("3" * 16, ("n2sf-user",)), "ext-ai")
-    reloaded = ApprovalBook(policy=w.policy.current, ring=ring, status_path=path, signer=lambda: w.policy_key, history_path=tmp_path / "h.jsonl")
+    reloaded = ApprovalBook(policy=w.policy.current, ring=ring, status_path=path, signer=lambda: w.resume_key, history_path=tmp_path / "h.jsonl")
     assert reloaded.proposals[p["proposal_id"]]["status"] == "pending"
     assert actor_ref(b"k" * 32, "user-001") != "user-001" and len(actor_ref(b"k" * 32, "user-001")) == 16
     assert "user-001" not in (tmp_path / "h.jsonl").read_text(encoding="utf-8")
@@ -332,7 +332,7 @@ def test_pl01_bundle_watcher_reloads_signed_variants_and_keeps_previous_on_bad_s
     path = tmp_path / "policy_bundle.json"
     watch = BundleWatcher(path, ring, base)
     assert watch.current() is base
-    variant = build_variant(policy_source(), ["ohttp_required"])
+    variant = {**build_variant(policy_source(), ["ohttp_required"]), "issue": 2}  # 새 판은 더 큰 발행 번호(R2-M4)
     path.write_text(json.dumps(sign_bundle(key, variant)), encoding="utf-8")
     cur = watch.current()
     assert cur.transport["mode"] == "ohttp_required" and cur.policy_version.endswith("-ohttp-req")
@@ -340,7 +340,7 @@ def test_pl01_bundle_watcher_reloads_signed_variants_and_keeps_previous_on_bad_s
     path.write_text(json.dumps(forged), encoding="utf-8")
     assert watch.current() is cur and watch.rejected == 1
     path.unlink()
-    assert watch.current() is base
+    assert watch.current() is cur and watch.rollbacks == 1  # 파일 삭제로 기동 때 판(낮은 번호)으로 되돌리기는 롤백이다
 
 
 def test_pl02_policy_variants_are_schema_valid():
@@ -381,11 +381,11 @@ def test_ct03_control_api_requires_admin_role_and_hides_raw_identifiers(monkeypa
     from lab.tools import issuer as test_issuer
 
     w = build_world(status_path=tmp_path / "policy_status.json")
-    ring = KeyRing([w.policy_key.verify_key()])
+    ring = KeyRing([w.resume_key.verify_key()])
     jwk, jwks = test_issuer.generate()
     verifier = TokenVerifier(OidcConfig(issuer=test_issuer.ISSUER, audience=test_issuer.AUDIENCE, algorithms=(test_issuer.ALGORITHM,),
                                         jwks=jwks, allowed_roles=("n2sf-user", "n2sf-admin")))
-    book = ApprovalBook(policy=w.policy.current, ring=ring, status_path=tmp_path / "policy_status.json", signer=lambda: w.policy_key,
+    book = ApprovalBook(policy=w.policy.current, ring=ring, status_path=tmp_path / "policy_status.json", signer=lambda: w.resume_key,
                         history_path=tmp_path / "approvals.jsonl")
     monkeypatch.setattr(control_app, "_parts", {"watch": BundleWatcher(None, ring, w.policy.current()), "verifier": verifier,
                                                 "actor_key": b"k" * 32, "book": book, "observations": ObservationStore(tmp_path / "o.jsonl")})

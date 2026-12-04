@@ -25,4 +25,5 @@ services:
   control: {profiles: [not-on-this-vm]}
   relay: {profiles: [not-on-this-vm]}
   node: {profiles: [not-on-this-vm]}
+  control_gate: {profiles: [not-on-this-vm]}
   keycloak: {profiles: !override [not-on-this-vm]}

@@ -148,6 +148,7 @@ class World:
     dlp: DlpJudge | None = None
     node_keys: dict[str, SigningKey] = field(default_factory=dict)
     policy_key: SigningKey | None = None
+    resume_key: SigningKey | None = None  # 재개 전용 열쇠(POL-RESUME-01, R2-M4)
     issuer_jwk: dict = field(default_factory=dict)
     refs: InstitutionRefs | None = None
     store: VerdictStore | None = None
@@ -162,7 +163,8 @@ def policy_source(*, ohttp_only: bool = False, model_hash: str = MOCK_MODEL_HASH
     model = [{"model_id": MOCK_MODEL_ID, "file_sha256": model_hash, "deepprove_commitment": None}]
     return {
         "typ": "n2sf-policy-bundle",
-        "bundle_version": "3",
+        "bundle_version": "4",
+        "issue": 1,
         "policy_version": "p-2026-12-04-test-1",
         "scope_version": SCOPE_VERSION,
         "transport": {
@@ -233,6 +235,7 @@ def build_world(
     inst_cert = SigningKey.generate("INST-CERT-01")
     boundary = SigningKey.generate(SHARED_BOUNDARY_KID)  # 공용 경계 키(FR-CRT-06)
     policy_key = SigningKey.generate("POL-ADMIN-01")
+    resume_key = SigningKey.generate("POL-RESUME-01")
     node_keys = {kid: SigningKey.generate(kid) for kid in ("NODE-EXT-01", "NODE-INT-01")}
     users = {uid: SigningKey.generate(uid) for uid in ("user-001", "user-002")}
     hmac_master = os.urandom(32)
@@ -273,7 +276,7 @@ def build_world(
     user_ring = KeyRing([k.verify_key() for k in users.values()])
     policy_ring = KeyRing([policy_key.verify_key()])
     bundle: PolicyBundle = load_bundle(sign_bundle(policy_key, policy_source(ohttp_only=ohttp_only, current_certificate=current_certificate)), policy_ring)
-    policy = PolicyStore(bundle, policy_ring, status_path)
+    policy = PolicyStore(bundle, KeyRing([resume_key.verify_key()]), status_path)  # 상태 재개는 재개 전용 링으로만
     store = VerdictStore(audit_dir, StoreKey.generate() if audit_dir is not None else None)  # 디스크는 저장 시 암호화(R1-M13)
     verifier = TokenVerifier(OidcConfig(issuer=test_issuer.ISSUER, audience=test_issuer.AUDIENCE, algorithms=(test_issuer.ALGORITHM,), jwks=issuer_jwks))
     core = GatewayPipeline(
@@ -297,7 +300,7 @@ def build_world(
         catalog, registry, index, baseline, baseline_doc, sessions, ledger, policy, None,  # type: ignore[arg-type]
         gateway_ring, baseline_ring, users, contents,
         NodePrecheck("ext-ai", Grade.O, boundary_ring, clock=now, external=True), clock,
-        dlp=judge, node_keys=node_keys, policy_key=policy_key, issuer_jwk=issuer_jwk, refs=refs, store=store,
+        dlp=judge, node_keys=node_keys, policy_key=policy_key, resume_key=resume_key, issuer_jwk=issuer_jwk, refs=refs, store=store,
         node_int=NodePrecheck("int-ai", Grade.S, gateway_ring, clock=now),
         boundary_ring=boundary_ring,
     )

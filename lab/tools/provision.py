@@ -11,10 +11,13 @@
   node_int : 내부 노드의 노드 증거 키, 기관 확인서 공개키
   terminal : 카탈로그(공개), 사용자 선언 서명 키, 자료 사본. 발급자 열쇠는 두지 않는다(R2-H1, 토큰은 실행 때 넘긴다)
   issuer   : 시험 발급자 비밀 JWK(실제 Keycloak 을 대신하는 실습용). 호스트·관리 쪽에만 남기고 어느 컨테이너·단말 VM 에도 붙이지 않는다
-  admin    : 정책 서명 키(관리자, control 이 정지 해제 서명에 쓴다)
-  pathmon  : 정책 묶음(서명본)과 정책 검증 공개키, OHTTP 공개 키 설정(상태 화면용)
-  control  : 정책 묶음(서명본)과 정책 검증 공개키, 시험 발급자 JWKS, 행위자 참조용 HMAC 키,
+  admin    : 정책 묶음 서명 키(POL-ADMIN-01)와 마지막 발행 번호(policy_issue.json). 호스트 관리자 도구(lab.tools.policy)만 쓰고
+             어느 컨테이너에도 붙이지 않는다(R2-M4)
+  pathmon  : 정책 묶음(서명본)과 정책 검증 공개키, 재개 검증 공개키 링, OHTTP 공개 키 설정(상태 화면용)
+  control  : 정책 묶음(서명본)과 정책 검증 공개키, 재개 전용 서명 키(keys/resume_signing.json, POL-RESUME-01, R2-M4),
+             시험 발급자 JWKS, 행위자 참조용 HMAC 키,
              위임 서명 키(keys/delegation_signing.json, CTL-DELEG-01, core 로 보내는 읽기 위임 주장, R2-L3)
+  iam      : Keycloak 렐름 가져오기 때 주입할 lab 계정 비밀번호(keycloak.env, 무작위). keycloak 컨테이너의 환경 파일로만 쓴다(R1-L3)
   runtime/<서비스> : 재전송 장부 쓰기 폴더(core·egress·pathmon·node·node_int, R2-L1). 열쇠 없음
 비밀 열쇠의 배포 위치는 KEY_PLACEMENT 표가 정본이고 시험(KS01)이 이 표와 실제 폴더를 맞춰 본다.
 
@@ -30,6 +33,7 @@ from __future__ import annotations
 import argparse
 import base64
 import os
+import secrets
 import shutil
 from pathlib import Path
 
@@ -37,7 +41,7 @@ from backend.catalog.store import CatalogStore
 from backend.common import delegation
 from backend.common.canonical import derive_key, sha256_hex
 from backend.common.grade import Grade
-from backend.common.policy import finalize_source, sign_bundle
+from backend.common.policy import RESUME_KEY_ID, finalize_source, sign_bundle
 from backend.common.sealed import StoreKey
 from backend.common.signing import SigningKey, sign_object
 from backend.common.text import normalize_content
@@ -67,6 +71,15 @@ KEY_PLACEMENT = {
     "evidence_signing.json": ("node", "node_int"),
     "issuer_key.json": ("issuer",),
     "keys/policy_signing.json": ("admin",),
+    f"keys/{config.RESUME_KEY_FILE}": ("control",),
+    "keycloak.env": ("iam",),
+}
+# Keycloak lab 계정(config/iam/n2sf-realm.json 의 ${...} 자리표시자). 비밀번호는 provision 이 무작위로 만들어 state/iam 에만 둔다.
+KEYCLOAK_PASSWORD_ENV = {
+    "lab-user": "N2SF_KC_PW_LAB_USER",
+    "lab-experimenter": "N2SF_KC_PW_LAB_EXPERIMENTER",
+    "lab-admin": "N2SF_KC_PW_LAB_ADMIN",
+    "lab-admin2": "N2SF_KC_PW_LAB_ADMIN2",
 }
 
 
@@ -100,7 +113,8 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     classifier = SigningKey.generate("CLS-001")
     baseline_admin = SigningKey.generate("GEB-ADMIN-01")
     inst_cert = SigningKey.generate("INST-CERT-01")  # 기관 확인서 키
-    policy_admin = SigningKey.generate("POL-ADMIN-01")  # 정책 서명 키
+    policy_admin = SigningKey.generate("POL-ADMIN-01")  # 정책 묶음 서명 키(호스트 관리자 도구만)
+    resume = SigningKey.generate(RESUME_KEY_ID)  # 목적지 재개 서명 전용(control 만, R2-M4)
     node_ext = SigningKey.generate(config.EXT_NODE_KEY_ID)  # 노드 증거 키
     node_int = SigningKey.generate(config.INT_NODE_KEY_ID)
     users = [SigningKey.generate(uid) for uid in source.get("users", ["user-001"])]
@@ -154,6 +168,7 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     write_json(core / "rings" / "users.json", [u.verify_key().to_record() for u in users])
     write_json(core / "rings" / "nodes.json", [node_ext.verify_key().to_record(), node_int.verify_key().to_record()])
     write_json(core / "rings" / "policy.json", [policy_admin.verify_key().to_record()])
+    write_json(core / "rings" / config.RESUME_RING_FILE, [resume.verify_key().to_record()])
     write_json(core / "policy" / "policy_bundle.json", bundle)
     write_json(core / "oidc" / "jwks.json", issuer_jwks)
     write_json(core / "oidc" / "config.json", {"issuer": issuer.ISSUER, "audience": issuer.AUDIENCE, "algorithms": [issuer.ALGORITHM], "allowed_roles": ["n2sf-user"]})
@@ -194,10 +209,13 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     write_json(pathmon / "keys" / "telemetry.json", telemetry_keys)
     write_json(pathmon / "policy" / "policy_bundle.json", bundle)
     write_json(pathmon / "rings" / "policy.json", [policy_admin.verify_key().to_record()])
+    write_json(pathmon / "rings" / config.RESUME_RING_FILE, [resume.verify_key().to_record()])
     write_json(pathmon / "ohttp_key_config.json", {"key_id": config.OHTTP_KEY_ID, "key_config": b64(ohttp_config)})
     control = out / "control"  # 관리망 제어(8087): 정책 묶음·검증 공개키·관리자 토큰 검증값·행위자 참조용 HMAC 키
     write_json(control / "policy" / "policy_bundle.json", bundle)
     write_json(control / "rings" / "policy.json", [policy_admin.verify_key().to_record()])
+    write_json(control / "rings" / config.RESUME_RING_FILE, [resume.verify_key().to_record()])
+    write_json(control / "keys" / config.RESUME_KEY_FILE, resume.to_record())
     write_json(control / "oidc" / "jwks.json", issuer_jwks)
     write_json(control / "oidc" / "config.json", {"issuer": issuer.ISSUER, "audience": issuer.AUDIENCE, "algorithms": [issuer.ALGORITHM], "allowed_roles": ["n2sf-user", "n2sf-admin"]})
     write_json(control / "keys" / "actor_hmac.json", {"key": b64(os.urandom(32))})
@@ -205,6 +223,11 @@ def provision(datasets: Path, out: Path, policy_source: Path = POLICY_SOURCE, ex
     (out / "relay").mkdir(parents=True)
     write_json(out / "issuer" / issuer.KEY_FILE, issuer_private)
     write_json(out / "admin" / "keys" / "policy_signing.json", policy_admin.to_record())
+    write_json(out / "admin" / config.POLICY_ISSUE_FILE, {"issue": bundle["issue"]})
+    iam = out / "iam"
+    iam.mkdir(parents=True, exist_ok=True)
+    lines = [f"{env}={secrets.token_urlsafe(24)}" for env in KEYCLOAK_PASSWORD_ENV.values()]
+    (iam / "keycloak.env").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     for live in ("policy_live", "obs", "control_data"):  # Compose 가 붙이는 쓰기 폴더(운영 중 정책, 시험 관측, control 이력)
         (out / live).mkdir(parents=True, exist_ok=True)
     for service in RUNTIME_SERVICES:  # 재전송 장부 쓰기 폴더(R2-L1)
@@ -238,7 +261,7 @@ def main() -> None:
     print("  결정 규칙: " + ", ".join(summary["decisive_rules"]))
     print(f"  정책 묶음: {summary['policy_version']} (경로 ② 실험 정책 {'켬' if summary['experimental_ohttp_only'] else '끔'})")
     print(f"  공용 경계 키: {summary['boundary_kid']} ({'받은 기관 공용 파일' if shared else '새로 만듦'})")
-    print(f"  영역별 폴더: {args.out}/core, dlp, egress, node, node_int, terminal, relay, issuer, admin, pathmon, control, runtime")
+    print(f"  영역별 폴더: {args.out}/core, dlp, egress, node, node_int, terminal, relay, issuer, admin, pathmon, control, iam, runtime")
     print("  단말 토큰은 단말 밖에서 발급한다: python -m lab.tools.token env (발급자 열쇠는 issuer 폴더에만, 단말에 붙이지 않는다)")
 
 

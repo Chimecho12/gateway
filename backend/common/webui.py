@@ -5,7 +5,10 @@ frontend/ 를 `npm run build` 하면 dist/<화면>/index.html 과 dist/assets/* 
 요청 경로로 파일 시스템 경로를 만들지 않으므로 '..', 인코딩된 구분자, 역슬래시, 절대 경로, NUL 로 폴더 밖을 읽을 수 없다.
 화면마다 index.html 이 참조하는 자산(그 자산이 다시 읽는 조각 포함)만 목록에 넣는다. pathmon 은 관리 대시보드 파일을 내지 않는다.
 
-응답에는 CSP 와 nosniff 를 붙인다. 화면은 서버 응답을 HTML 로 해석하지 않는다(dangerouslySetInnerHTML 없음, 시험이 확인).
+응답에는 CSP·nosniff·Referrer-Policy·frame-ancestors 를 붙인다(R1-L4). style-src 에 'unsafe-inline' 을 두지 않는다:
+빌드 결과(dist)의 HTML 에는 인라인 <style>·style 속성이 없고, React 의 style 속성은 CSSOM 으로 적용돼 CSP 대상이 아니다
+(시험 UI08 이 dist 와 헤더를 확인한다). 화면은 서버 응답을 HTML 로 해석하지 않는다(dangerouslySetInnerHTML 없음, 시험이 확인).
+관리자 토큰은 localStorage 에 두지 않고 탭 단위 sessionStorage 에 둔다(frontend/shared/auth.ts 에 이유).
 """
 from __future__ import annotations
 
@@ -27,7 +30,7 @@ MEDIA_TYPES = {
     ".woff2": "font/woff2",
 }
 CSP = (
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
     "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 SECURITY_HEADERS = {

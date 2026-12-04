@@ -26,7 +26,11 @@ OBSERVER_ID = os.environ.get("N2SF_OBSERVER_ID", "")  # 관측자 이름(relay-l
 POLICY_LIVE_DIR = os.environ.get("N2SF_POLICY_LIVE_DIR", "")
 CORE_STATE = os.environ.get("N2SF_CORE_STATE", "")  # POLICY_LIVE_DIR 가 없을 때 pathmon·control 이 쓸 core 상태 폴더(policy/policy_status.json)
 CONTROL_DATA = os.environ.get("N2SF_CONTROL_DATA", "/data/control")  # control 승인 이력·시험 관측 보관 폴더
-POLICY_SIGNING_KEY = os.environ.get("N2SF_POLICY_SIGNING_KEY", "")  # control 이 재개 서명에 쓰는 정책 서명 키 파일(비우면 STATE/../admin)
+# 재개 서명은 재개 전용 열쇠(control 상태 폴더 keys/resume_signing.json, POL-RESUME-01)로만 한다(R2-M4).
+# 정책 묶음 서명 열쇠(admin/keys/policy_signing.json)는 호스트 관리자 도구(lab.tools.policy)만 쓰고 어느 컨테이너에도 붙이지 않는다.
+RESUME_KEY_FILE = "resume_signing.json"  # control/keys/
+RESUME_RING_FILE = "policy_resume.json"  # core·pathmon·control 의 rings/(재개 검증 공개키)
+POLICY_ISSUE_FILE = "policy_issue.json"  # admin/: 관리자 도구가 마지막으로 쓴 정책 묶음 발행 번호
 CONTROL_URL = os.environ.get("N2SF_CONTROL_URL", "")  # 관리망 control(8087). 수집기가 관측 기록을 올리는 곳
 TERMINAL_ID = os.environ.get("N2SF_TERMINAL_ID", "TERM-LAB-001")
 
@@ -38,6 +42,9 @@ OIDC_ALGORITHMS = os.environ.get("N2SF_OIDC_ALGORITHMS", "")
 OIDC_ALLOWED_ROLES = os.environ.get("N2SF_OIDC_ALLOWED_ROLES", "")
 OIDC_JWKS_HTTP = os.environ.get("N2SF_OIDC_JWKS_HTTP", "0") == "1"  # 경계 내부 http JWKS 를 받을 때만 1(지문 고정 필수)
 OIDC_JWKS_PINS = os.environ.get("N2SF_OIDC_JWKS_PINS", "")  # RFC 7638 JWK 지문(쉼표 구분)
+# 사용자 토큰에 단말 클레임(n2sf_tid)을 필수로 한다(R1-L2). core 만 본다. Keycloak 렐름은 lab 단말 계정에 매퍼를 둔다.
+# 시험 발급자 모드는 기본 0(클레임이 있으면 결속, 없으면 자기 신고)이고, iam 프로필(scripts/iam_check.sh)은 1 로 켠다.
+OIDC_REQUIRE_TID = os.environ.get("N2SF_OIDC_REQUIRE_TID", "0") == "1"
 # 단말 토큰(R2-H1). 단말은 발급자 열쇠를 갖지 않는다. 토큰은 단말 밖(호스트·관리 쪽, lab.tools.token)에서 발급해
 # 실행 때 환경 변수로만 넘긴다. 역할별: 사용자, 사용자+실험자, 관리자, 같은 계정 관리자(승인자=작성자 거부 확인용).
 # 값은 쓸 때 읽는다(lab.terminal.client.access_token).
