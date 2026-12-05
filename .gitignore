@@ -2,6 +2,8 @@
 state/
 secure/
 .run/
+# 단말 화면 소켓·토큰 파일 폴더(N2SF_UI_SOCK_DIR 기본 ./run/ui)
+/run/
 # Python
 __pycache__/
 *.py[cod]

@@ -6,7 +6,10 @@
 | `vm/gw`, `vm/term`, `vm/relay`, `vm/node` | 다중 VM: VM 별 Compose 덮어쓰기(macvlan, 고정 주소, extra_hosts), `.env.example`, gw 의 sysctl·Docker daemon.json |
 | `vm/common/` | 다섯 VM 공통 호스트 파일: nftables 기본 차단 규칙(`guard.nft`, `n2sf-guard.service`), 무차별 모드 서비스, netplan, 시계 맞추기, 도달 확인(`probe.py`) |
 | `vm/sim/` | 다중 VM **모의**(Docker Desktop 한 대에서): macvlan 을 브리지로 바꾸는 덮어쓰기, 모의용 `.env`, gw 호스트 모의(`guard.yml`), 도구 이미지 |
-| `virtualbox/` | VM 복제·망 연결·관리망(host-only) 생성 PowerShell, 점검, 결과 세기 |
+| `virtualbox/` | VM 복제·망 연결·관리망(host-only) 생성 PowerShell, 점검, 결과 세기. 이미 있는 VM 5대에 올리고 시연을 조작하는 PC 도구 `n2sf.ps1`(설정 `n2sf.config.json`) |
+| `vm/common/install-bundle.sh`, `n2sf-vm.sh`, `observe.py` | VM 안 설치·조작 스크립트(`n2sf.ps1` 이 SSH 로 부른다), 중계자·노드가 본 것 요약 |
+| `vm/term/compose.ui.yml` | term VM 의 업무 단말 화면을 유닉스 소켓으로만 여는 덮어쓰기(단말 컨테이너 망 이름공간 공유, 새 NIC 주소 없음) |
+| `vm/sim/rehearsal/` | 리허설 모의: "VM 호스트" 특권 컨테이너 5대(Ubuntu 24.04, dockerd·sshd)에 실제와 같은 PC 도구로 올린다(`scripts/vm_rehearsal.sh`) |
 | `compose.gpt2.yml` | 선택: 노드를 공개 소형 언어 모델(gpt2 고정 리비전)로 돌리는 덮어쓰기 |
 | `check.sh` | 정적 검사: 모든 조합을 `docker compose config` 로 읽는다(Docker 데몬 불필요) |
 
@@ -86,6 +89,27 @@ Keycloak의 개발 모드, 내장 DB, 공개 클라이언트의 직접 비밀번
 
 `vm/sim/guard.yml`의 NET_ADMIN 컨테이너는 호스트 방화벽 규칙을 확인하는 모의 전용이다. A01은 별도의 앱 경로에서 확인한다.
 
+## 실제 VM 5대 배포 도구와 리허설 모의
+
+이미 있는 VM 5대에 새 게이트웨이를 올리고 시연을 조작하는 PC 도구는 `virtualbox/n2sf.ps1` 이다(하위 명령, 설정, 처음 한 번 할 일, 묶음과 열쇠: `virtualbox/README.md`). 묶음은 위 'VM 별로 받는 열쇠' 표대로 VM 마다 그 VM 의 상태만 담고, 관리 PC 전용 열쇠(`admin/`, `issuer/`)는 `dist/pc-state/` 에만 둔다. 정책 판 바꾸기(회귀, 경로 ②)는 관리 PC 에서 서명해 gw 의 운영 중 정책 폴더로 보내고, 토큰은 관리 PC 에서 발급해 실행 때 표준 입력으로만 넘긴다.
+
+`bash scripts/vm_rehearsal.sh` 는 이 PC 에 VirtualBox 가 없을 때 같은 도구를 시험하는 리허설 모의다. `vm/sim/rehearsal/compose.yml` 이 "VM 호스트" 특권 컨테이너 5대(gw, term1, term2, relay, node)를 띄우고, 각 호스트 안에서 dockerd·sshd 가 돈다. 실행기는 `powershell.exe -File deploy/virtualbox/n2sf.ps1 -Config deploy/vm/sim/rehearsal/rehearsal.config.json <명령>` 으로 doctor → build → push → up → status → check → regress(22 일치) → token → (단말 화면 L1·L2, termui 가 커밋돼 있을 때) → attack R01 → send R01(D-DRF) → wait suspended → send APV(B-APV) → resume(두 관리자) → send OK(PASS) → observe relay(암호문만) → attack off → down 을 하고 `=== vm_rehearsal 결과 fail=N` 을 낸다. 시작 상태에는 옛 실습 자리표시(옛 `~/n2sf-lab` compose·서비스, gw 의 열린 옛 저장소 자리)가 있어 install 의 내리기·보관·전환을 함께 시험한다. 모든 자원에 실행 소유 표식을 붙이고 `--down` 은 자기 컨테이너·망·볼륨만 지운다. 모의 호스트 이미지 `n2sf-rh-host:local` 은 캐시로 남긴다.
+
+| 항목 | 실제 VirtualBox VM | 리허설 모의 |
+|---|---|---|
+| VM | VirtualBox VM 5대(Ubuntu Server 24.04.5), VM 마다 커널 | Ubuntu 24.04 특권 컨테이너 5대가 Docker Desktop(WSL2)의 커널 하나를 함께 쓴다. 안의 docker-ce 28.5.2, Compose 2.40.3(실제 VM 과 같은 Compose 판) |
+| CPU·메모리 | 1 vCPU. gw 4096MB, term·relay 1024MB, node 2048MB(vm-prepare 뒤) | `cpus: 1`(CFS 할당량)과 같은 메모리 한도. 컨테이너 안에서는 PC 의 CPU 수가 보여 torch 가 여러 스레드를 띄우고 할당량에 막히므로 node 에만 `vm/sim/rehearsal/node-threads.yml`(OMP_NUM_THREADS=1, 실제 1 vCPU 와 같은 스레드 수)을 더한다 |
+| 관리 SSH | NAT 어댑터 포트 전달 127.0.0.1:2231~2235 | 모의 호스트의 22 를 127.0.0.1:2231~2235 로 공개. VM 마다 따로인 NAT 자리 망(enp0s3) |
+| SSH 열쇠·sudo | 사용자 열쇠, sudo 는 비밀번호(push 때 물음) | 실행마다 새로 만드는 모의 전용 열쇠(.run, 커밋 안 함), sudo 비밀번호 없음(모의만) |
+| 내부 네트워크 | VirtualBox 내부 네트워크 n2sf-pub·ext·cloud(무차별 모드 모두 허용) | Docker internal 브리지 n2sf-rh-pub·ext·cloud(같은 대역, 브리지 쪽 주소 없음), 호스트 NIC 무차별 모드, NIC 이름 enp0s3/8/9/10 |
+| 안쪽 macvlan | `vm/<역할>/compose.override.yml` 그대로 | 같은 파일 그대로(veth 위 macvlan, ipvlan 대체 없음). Docker internal 망은 대역 밖 주소를 넘기지 않으므로 바깥 망 대역을 실제와 같게 둔다. 그래서 `scripts/multivm_sim.sh` 와 동시에 돌리지 않는다(실행기가 먼저 확인) |
+| 관리망 | host-only 192.168.60.0/24. PC 192.168.60.1 이 control 192.168.60.10:8087 에 바로 닿는다 | internal 망 192.168.60.0/24 와 상태 없는 TCP 중계(mgmtpc, socat, 192.168.60.1)로 PC 127.0.0.1:18087 에서 연다 |
+| 차단 규칙 | gw·term 에 n2sf_guard(설치 때 적용), gw ip_forward=0 | 같은 `vm/common/guard.nft` 를 gw·term 모의 호스트에 적용, gw ip_forward=0. 호스트 사이 격리는 Docker 망이 대신한다 |
+| 인터넷 | gw·term 막힘, relay·node 는 NAT | 같음(NAT 자리 망은 바깥에 닿고, gw·term 에는 같은 guard 규칙이 적용된다). 설치는 어디서도 인터넷을 쓰지 않는다 |
+| 옛 실습 | 실제 옛 `~/n2sf-lab`(옛 compose·이미지, gw 의 gocryptfs 저장소) | busybox 자리표시 이미지로 만든 옛 compose·서비스, gw 는 bind mount 로 만든 '열린 저장소' 자리(gocryptfs 아님) |
+| 단말 화면 | term1 소켓 → NAT SSH 유닉스 소켓 전달 → 127.0.0.1:8090 | 같은 방식 → 127.0.0.1:18090 |
+| 그 밖 | 시계 차이, VBox NEM, VM 디스크 | 없음 |
+
 ## 고친 여섯 곳
 
 `virtualbox/README.md` 의 표에 가이드 원문, 실제로 필요했던 것, 반영 파일을 적었다.
@@ -98,6 +122,8 @@ Keycloak의 개발 모드, 내장 DB, 공개 클라이언트의 직접 비밀번
 4. 각 VM: `deploy/vm/<역할>/README.md` 순서. gw 는 저장소를 연 뒤 서비스, 나머지는 순서 상관없음.
 5. PC: 시나리오 실행기(다중 VM 가이드 Phase 8), 관측 수집기(`python -m lab.tools.collect_observations --mode vm ...`).
 
+이미 만들어 둔 VM 5대에 새 판을 올릴 때는 3·4번을 PC 도구로 한다: `n2sf.ps1 doctor` → `vm-prepare` → `build` → `push` → `up` → `check` → `regress`(`virtualbox/README.md`).
+
 ## 검사
 
 ```bash
@@ -105,8 +131,9 @@ bash deploy/check.sh          # 정적(데몬 불필요)
 bash scripts/docker_check.sh  # 단일 PC Docker 실검증(22·15·경로표·화면)
 bash scripts/iam_check.sh     # Keycloak 실검증(--profile iam)
 bash scripts/multivm_sim.sh   # 다중 VM 모의
+bash scripts/vm_rehearsal.sh  # 실제 VM 배포 도구 리허설 모의(multivm_sim 과 동시에 돌리지 않는다)
 ```
 
-중단된 Docker Compose, Keycloak, 다중 VM 검증은 실행을 종료한 뒤 각각 `bash scripts/docker_check.sh --down`, `bash scripts/iam_check.sh --down`, `bash scripts/multivm_sim.sh --down`으로 정리한다. 각 명령은 실행 소유 표식이 일치하는 컨테이너와 망을 정리한다. 자원이 없으면 소유 표식 기록 전에 남은 빈 검증 폴더도 정리할 수 있다. 이미 정리가 끝난 경우에는 `정리할 것 없음`과 함께 종료 0을 반환한다.
+중단된 Docker Compose, Keycloak, 다중 VM 검증, 리허설 모의는 실행을 종료한 뒤 각각 `bash scripts/docker_check.sh --down`, `bash scripts/iam_check.sh --down`, `bash scripts/multivm_sim.sh --down`, `bash scripts/vm_rehearsal.sh --down`으로 정리한다. 각 명령은 실행 소유 표식이 일치하는 컨테이너와 망(리허설 모의는 볼륨도)을 정리한다. 자원이 없으면 소유 표식 기록 전에 남은 빈 검증 폴더도 정리할 수 있다. 이미 정리가 끝난 경우에는 `정리할 것 없음`과 함께 종료 0을 반환한다.
 
-`check.sh` 는 `single-vm`, `single-vm+iam`, `single-vm+ops`, `single-vm+gpt2`, `gw`, `term`, `relay`, `node`, `node+gpt2`, `gw+sim`, `term+sim`, `relay+sim`, `node+sim`, `sim-guard` 가 모두 `정상` 이고, VM 별 서비스가 gw(control dlp gateway_core gateway_egress keycloak node_int pathmon), term(terminal), relay(relay), node(node) 로 나와야 한다.
+`check.sh` 는 `single-vm`, `single-vm+iam`, `single-vm+ops`, `single-vm+gpt2`, `gw`, `term`, `relay`, `node`, `node+gpt2`, `gw+sim`, `term+sim`, `relay+sim`, `node+sim`, `sim-guard`, `term+ui`(docker-compose.yml 에 `terminal_ui` 가 있을 때), `rehearsal` 이 모두 `정상` 이고, VM 안 스크립트·리허설 스크립트의 `bash -n`, 두 설정 파일, `n2sf.ps1` 의 Windows PowerShell 5.1 구문(powershell.exe 가 있을 때)이 정상이며, VM 별 서비스가 gw(control dlp gateway_core gateway_egress keycloak node_int pathmon), term(terminal), relay(relay), node(node) 로 나와야 한다.

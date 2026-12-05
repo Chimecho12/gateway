@@ -37,3 +37,74 @@ foreach ($n in "n2sf-gw","n2sf-term1","n2sf-term2","n2sf-relay","n2sf-node") { &
 | 6 | `Select-String '→ 일치'` | `Select-String '→\s+일치'`(화살표 뒤 공백 두 칸) | `count-matches.ps1` |
 
 그 밖에: gw 에서 컨테이너를 켤 때 나오는 `IPv4 forwarding is disabled` 경고는 정상이다. 여러 줄을 붙여 넣을 때는 먼저 `sudo -v` 를 하고 대화형 명령 뒤에 다음 줄을 붙이지 않는다.
+
+## 배포·시연 PC 도구 `n2sf.ps1`(이미 있는 VM 5대에 새 게이트웨이 올리기)
+
+위 단계로 만든 VM 5대에 새 게이트웨이를 올리고, 확인하고, 시연 중 공격과 화면을 조작한다. Windows PowerShell 5.1 에서 돈다(PowerShell 7 전용 문법 없음). 한국어가 들어 있어 UTF-8 BOM 으로 저장한다. 저장소의 줄바꿈(LF)을 5.1 이 그대로 읽으므로 `.gitattributes` 에 CRLF 예외를 두지 않는다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\virtualbox\n2sf.ps1 <명령> [인자] [-Config <설정 파일>]
+```
+
+PowerShell 은 ssh·scp·docker 를 부르는 얇은 층이다. 논리는 시험할 수 있는 두 곳에 둔다.
+
+- PC 의 서비스 이미지 컨테이너(`docker run --rm --network none -v <저장소>:/work n2sf-lab:local python -m lab.tools.vm_bundle ...`): provision → `vm_state split` → VM 별 묶음, 정책 서명, 토큰 발급. PC 에 파이썬을 따로 깔지 않는다.
+- VM 안 bash: `deploy/vm/common/install-bundle.sh`(설치), `deploy/vm/common/n2sf-vm.sh`(켜기·끄기·상태·훅·관측·정책 바꿔 넣기·토큰 파일·도달 확인).
+
+### 설정 파일
+
+| 키 | 실제 VM(`n2sf.config.json`) | 리허설 모의(`deploy/vm/sim/rehearsal/rehearsal.config.json`) |
+|---|---|---|
+| `ssh_host`, `ssh_user` | 127.0.0.1, n2sflab | 같음 |
+| `vms.<vm>.port` | gw 2231, term1 2232, term2 2233, relay 2234, node 2235(NAT 포트 전달) | 같음(모의 호스트의 127.0.0.1 공개) |
+| `ssh_key`, `known_hosts` | `%USERPROFILE%\.ssh\id_ed25519`, `%USERPROFILE%\.ssh\known_hosts` | `.run/vm_rehearsal/ssh/`(모의 전용, 실행마다 새로 만듦) |
+| `control_url` | `http://192.168.60.10:8087`(host-only 관리망) | `http://127.0.0.1:18087`(모의 관리망 중계) |
+| `ui_port` | 8090 | 18090 |
+| `model` | gpt2 | gpt2 |
+| `vms.node.compose_extra` | 없음 | `deploy/vm/sim/rehearsal/node-threads.yml`(deploy/README.md 의 차이 표) |
+| `dist`, `run_dir` | `dist`, `.run\n2sf-pc` | `.run/vm_rehearsal/dist`, `.run/vm_rehearsal/pc` |
+| `vbox` | VBoxManage 경로, node 메모리 2048MB, host-only 192.168.60.1/24 | 없음(vm-prepare 건너뜀) |
+
+설정에는 비밀값을 넣지 않는다(열쇠는 경로만).
+
+### 하위 명령
+
+| 명령 | 하는 일 | 실패 때 |
+|---|---|---|
+| `doctor` | ssh·scp, Docker Desktop, 설정, 열쇠, PC 디스크, 화면 자산, 가중치. 실제 VM 이면 VBoxManage, VM 5대 존재·켜짐, node 메모리, gw 4번 어댑터. 다섯 VM 의 SSH·Docker·Compose·디스크·sudo 비밀번호 여부·sshd 소켓 전달, 열쇠 암호 여부, control 접속 | `[문제]` 줄마다 고칠 방법, 끝에 `doctor: 문제 N건`, 종료 1 |
+| `vm-prepare` | 실제 VM 만. node 메모리 2048MB, gw 4번 어댑터 host-only(주소 192.168.60.1 인 어댑터를 쓰거나 만들고 무차별 모드 모두 허용. create-vms.ps1 과 같은 방식), 다섯 대 headless 켜기. 이미 맞으면 `(건너뜀)` | 바꿀 VM 이 ACPI 종료로 120초 안에 꺼지지 않으면 멈추고 안내 |
+| `build [-Force]` | 화면 자산(없을 때만, node:22 컨테이너), 이미지 4종(`n2sf-lab`·`n2sf-terminal`·`n2sf-relay-test`·`n2sf-node`), GPT-2·distilgpt2 가중치(고정 리비전, 해시 확인, 없을 때만 받음), `docker save`(VM 마다 그 VM 이 쓰는 이미지만), 묶음. 묶음이 있으면 묻지 않고 `-Force` 일 때만 다시 만든다. 다시 만들면 provision 을 새로 해 열쇠가 모두 바뀌므로 다섯 VM 모두 `push` → `up` 한다 | 인터넷·Docker 필요. 해시가 다른 가중치는 넣지 않는다 |
+| `push [VM ...]` | 묶음을 다섯 VM 에 동시에 복사(창 없이)하고, VM 마다 차례로 `install-bundle.sh` 실행 | `push: 실패 N 대(그 VM 만 다시: push <VM>)` |
+| `up`, `down` | gw → relay → node → term1 → term2 순서로 건강해질 때까지 켬(VM 마다 걸린 초), 끌 때는 반대 순서 | `<vm> 이 건강해지지 않았다(logs <vm> 로 본다)` |
+| `status` | VM 별 서비스 상태·건강, node 모델(GPT-2 또는 모의 모델로 물러남), gw 운영 중 정책, term 소켓·토큰 파일, control, 전달 | 건강하지 않은 서비스가 있으면 종료 1 |
+| `logs <VM> [서비스] [-Tail N]` | `docker compose logs` | |
+| `check` | 다섯 VM 건강, PC → control, term1 → core 닿음, term1 → 송신부·릴레이·노드·관리망 막힘, gw 송신부 → 릴레이 닿음, 릴레이 → 노드 닿음 | `check: 문제 N건` |
+| `regress` | 22건(scripts/suite.sh 와 같은 순서). 정책 판은 PC 에서 서명해 gw 로 보낸다. 토큰은 PC 에서 30분짜리로 발급해 표준 입력으로만 넘긴다 | `합계: X 일치, Y 불일치`, 종료 1 |
+| `token [-Hours N] [-Clip]` | 사용자·실험자 토큰(기본 3시간)을 term1 `~/n2sf-lab/run/ui/token.json`(0640, 그룹은 SSH 사용자 그룹)에, 관리자 A(작성자)·B(승인자) 토큰을 `dist\pc-state\tokens\admin-{a,b}.txt`(현재 사용자만 읽기)에 쓴다. `-Clip` 은 하나씩 클립보드에 넣고 Enter 뒤 다음, 끝나면 비운다 | |
+| `ui [-Stop] [-NoBrowser] [-Hidden]` | term1 의 유닉스 소켓을 `ssh -N -L 127.0.0.1:<ui_port>:<소켓>` 으로 전달하는 창을 띄우고(최소화, `-Hidden` 은 숨김) 단말 화면과 관제 실시간 화면(`<control>/ui/pathctl/#/live`)을 연다. `-Stop` 은 pid 파일로 그 ssh 만 닫는다 | 포트를 다른 프로그램이 쓰면 거부. 소켓이 없으면 `status`, `logs term1 terminal_ui` 안내 |
+| `attack <ID>`, `attack off`, `attack status` | relay·node 컨테이너 안에서 `lab.tools.ctl` 로 훅을 켜고 끈다(경계 서비스는 외부 VM 을 제어하지 않는다). node: R01 model_swap, R02 stale_replay, R03 foreign_key, R04 skip_precheck, C07 swap_response. relay: C03 tamper_request, C04 tamper_response, C05 replay | |
+| `send <ID>` | 화면 없이 term1 에서 공격·정상 요청 한 건(`lab.terminal.attack send`)을 보내고 기대 판정과 대조(예비) | 기대와 다르면 종료 1 |
+| `observe relay\|node [clear]` | 중계자·노드가 본 것 요약(내용 형식, 읽을 수 있는 글자, 기관 식별 필드 수, 판단). `clear` 는 관측 비우기 | |
+| `path2 on\|off` | 경로 ② 실험: PC 에서 `ohttp_only` 정책을 서명해 gw 로 보내고 node 의 확인서 없는 요청 처리를 켠다. off 는 반대(기본 정책) | |
+| `wait <suspended\|active> [목적지]` | control 에서 목적지 상태가 바뀔 때까지 최대 60초 | 종료 1 |
+| `resume [목적지]` | 관리자 A(작성자) 재개 요청 → 관리자 B(다른 계정) 승인(control API, 토큰은 메모리에만). 화면이 기본이고 이것은 예비 | |
+| `reset` | 공격 끄기, 경로 ② 끄기, 정지 상태면 안내(정지 해제는 두 관리자 절차로만) | |
+
+### 처음 한 번(실제 VM)
+
+1. 다섯 VM 이 이미 있어야 한다(위 '순서'. 사용자 n2sflab, 옛 실습 `~/n2sf-lab`, NAT SSH 127.0.0.1:2231~2235, gw·term 은 n2sf_guard 로 인터넷 막힘).
+2. `vm-prepare`: node 를 잠깐 꺼 메모리 2048MB, gw 를 잠깐 꺼 4번 어댑터를 host-only(192.168.60.1/24)로 붙인다. 어댑터를 새로 만들 때 Windows 가 권한을 물을 수 있다. gw 안에서는 netplan(`deploy/vm/common/60-n2sf.yaml`)이 `enp0s10` 을 주소 없이 올린다.
+3. SSH 열쇠: PC 에 `%USERPROFILE%\.ssh\id_ed25519` 가 없으면 `ssh-keygen -t ed25519`. 공개키는 VM 마다 한 번 비밀번호로 넣는다: `type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh -p 2231 n2sflab@127.0.0.1 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`(포트 2231~2235). 열쇠에 암호를 걸었다면 'OpenSSH Authentication Agent' 서비스를 켜고 `ssh-add` 한다(push 의 동시 복사는 암호를 물을 수 없다). 호스트 열쇠는 처음 접속 때 `known_hosts` 에 자동으로 적는다(accept-new).
+4. sudo 비밀번호는 `push` 의 VM 안 설치에서만 묻는다: 상태 폴더 소유자를 컨테이너 사용자(uid 10001)로 맞추기, gw 는 옛 판정 기록 저장소(gocryptfs) 닫기와 `secure/sealed_audit` 만들기. 대화형 PowerShell 창에서 실행하면 VM 마다 그 자리에서 묻는다(`ssh -t`). 출력을 리디렉션해 창이 없으면 이유를 출력하고 종료 4. 비밀번호는 스크립트·설정에 두지 않는다.
+5. sshd: Ubuntu 기본은 유닉스 소켓 전달 허용이다. `AllowStreamLocalForwarding no|remote` 나 `DisableForwarding yes` 가 있으면 doctor·push 가 알리고 `ui` 를 쓸 수 없다.
+6. PC 의 인터넷은 `build` 에만 필요하다. VM 은 인터넷 없이 설치한다(`docker load`, VM 안 빌드 없음).
+
+### 단말 화면 전달
+
+term 의 `terminal_ui` 는 `deploy/vm/term/compose.ui.yml` 로 단말 컨테이너의 망 이름공간을 함께 쓰고(`network_mode: service:terminal`, 새 NIC 주소 없음) TCP 대신 유닉스 소켓 `~/n2sf-lab/run/ui/termui.sock`(0660, 그룹 `N2SF_UI_GID` = SSH 사용자 그룹)으로만 듣는다. 폴더 `run/`(0750)과 `run/ui/`(2770)는 SSH 사용자와 그 그룹만 연다. PC 는 기존 NAT SSH 로 그 소켓을 127.0.0.1:<ui_port> 에 전달한다. gw·term 에 방화벽 허용이나 포트 공개를 더하지 않고, TCP 공개 중계 `terminal_ui_gate` 는 VM 에 두지 않는다. docker-compose.yml 에 `terminal_ui` 가 없는 판이면 install 이 이 덮어쓰기를 붙이지 않는다.
+
+### 묶음과 열쇠
+
+`build` 는 `dist\vm-bundles\<gw|term|relay|node>\` 에 `code.tar.gz`(저장소 코드, 화면 자산은 gw 만), `images.tar.gz`(그 VM 이미지만), `state.tar.gz`(그 VM 상태: 비밀 0700/0600, `state/` 0711, 운영 중 정책 0755/0644), `models.tar`(node 만, GPT-2·distilgpt2), `install-bundle.sh`, `manifest.json`, `SHA256SUMS` 를 만든다. 정책 묶음 서명 열쇠(`admin/`)와 시험 발급자 열쇠(`issuer/`)는 어느 묶음에도 넣지 않고 `dist\pc-state\` 에만 둔다. `build` 끝의 검사가 역할마다 `자기 열쇠 N개, 다른 VM 열쇠 0건, 관리 PC 전용 0건` 을 확인한다. gw 묶음의 운영 중 정책은 처음부터 GPT-2 를 승인한 판이다(가중치가 없어 모의 모델로 물러나도 모의 모델은 원래 승인돼 있다).
+
+VM 안 `install-bundle.sh` 순서: sha256 → manifest 역할 → docker·compose·디스크 → sudo 이유 → 옛 서비스 내리기(옛 compose, 남은 n2sf-lab 컨테이너·망, gw 는 서비스 뒤 옛 저장소 닫기) → 옛 폴더를 `~/n2sf-lab.old-<날짜>` 로 보관(지우지 않음) → 코드 → `docker load` → 가중치 → 상태(소유자 10001, 운영 중 정책은 SSH 사용자 소유) → `.env`(COMPOSE_FILE) → `docker compose config` → 알림(sshd 소켓 전달, n2sf_guard, gw ip_forward) → 묶음 파일 정리. 다시 `push` 하면 이전 배포가 같은 방식으로 보관된다.

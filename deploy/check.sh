@@ -3,6 +3,7 @@
 # 사용: bash deploy/check.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
+export PYTHONIOENCODING=utf-8
 FAIL=0
 # COMPOSE_FILE 구분자가 운영체제마다 달라(Windows 는 ;) -f 로 넘긴다
 fargs() { local IFS=:; for f in $1; do printf -- '-f
@@ -33,4 +34,38 @@ for v in gw term relay node; do
   echo "$v 서비스: $(compose "docker-compose.yml:deploy/vm/$v/compose.override.yml" --profile iam config --services 2>/dev/null | sort | paste -sd' ')"
 done
 "${PYTHON:-python3}" -c "import json;json.load(open('config/iam/n2sf-realm.json',encoding='utf-8'))" && echo "realm json 정상" || FAIL=1
+
+# 실제 VM 배포 도구(deploy/virtualbox/n2sf.ps1)와 VM 안 스크립트, 리허설 모의(scripts/vm_rehearsal.sh)
+if grep -q '^  terminal_ui:' docker-compose.yml; then
+  export N2SF_UI_GID=1000
+  check term+ui "docker-compose.yml:deploy/vm/term/compose.override.yml:deploy/vm/term/compose.ui.yml"
+  echo "term+ui 서비스: $(compose "docker-compose.yml:deploy/vm/term/compose.override.yml:deploy/vm/term/compose.ui.yml" config --services 2>/dev/null | sort | paste -sd' ')"
+  unset N2SF_UI_GID
+else
+  echo "term+ui 건너뜀(docker-compose.yml 에 terminal_ui 가 없다)"
+fi
+export N2SF_RH_SSH_DIR=/nonexistent
+check rehearsal "deploy/vm/sim/rehearsal/compose.yml"
+unset N2SF_RH_SSH_DIR
+for f in deploy/vm/common/install-bundle.sh deploy/vm/common/n2sf-vm.sh deploy/vm/sim/rehearsal/host-entrypoint.sh \
+         deploy/vm/sim/rehearsal/make-oldlab.sh scripts/vm_rehearsal.sh; do
+  if bash -n "$f"; then echo "$f 문법 정상"; else echo "$f 문법 오류"; FAIL=1; fi
+done
+"${PYTHON:-python3}" - <<'PY' || FAIL=1
+import json
+for path in ("deploy/virtualbox/n2sf.config.json", "deploy/vm/sim/rehearsal/rehearsal.config.json"):
+    cfg = json.load(open(path, encoding="utf-8"))
+    ports = sorted(v["port"] for v in cfg["vms"].values())
+    assert set(cfg["vms"]) == {"gw", "term1", "term2", "relay", "node"} and ports == [2231, 2232, 2233, 2234, 2235], path
+    print(f"{path} 정상({cfg['kind']}, control {cfg['control_url']}, 단말 화면 {cfg['ui_port']})")
+for path in ("deploy/vm/common/observe.py", "deploy/vm/common/probe.py"):
+    compile(open(path, encoding="utf-8").read(), path, "exec")
+print("observe.py·probe.py 문법 정상")
+PY
+if command -v powershell.exe >/dev/null 2>&1; then
+  out=$(powershell.exe -NoProfile -Command '$e=$null; $t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "deploy/virtualbox/n2sf.ps1").Path, [ref]$t, [ref]$e); "{0} {1}" -f $PSVersionTable.PSVersion, $e.Count' | tr -d '\r')
+  if [ "${out##* }" = 0 ]; then echo "n2sf.ps1 구문 정상(Windows PowerShell ${out%% *})"; else echo "n2sf.ps1 구문 오류: $out"; FAIL=1; fi
+else
+  echo "n2sf.ps1 구문 검사 건너뜀(powershell.exe 없음)"
+fi
 exit $FAIL

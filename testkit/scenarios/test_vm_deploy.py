@@ -1,0 +1,626 @@
+"""실제 VM 5대 배포 도구와 리허설 모의 시험.
+
+- PC 도구 deploy/virtualbox/n2sf.ps1: UTF-8 BOM, Windows PowerShell 5.1 파서로 구문 확인, 도움말·설정 오류 메시지
+- VM 안 스크립트 deploy/vm/common/install-bundle.sh·n2sf-vm.sh: bash -n, 가짜 docker·sudo 로 동작(옛 폴더 보관, .env, 토큰 값 비노출)
+- 묶음 도구 lab/tools/vm_bundle.py: VM 마다 자기 열쇠만, 관리 PC 전용 열쇠 없음, sha256 목록 대조, 22건 순서
+- 리허설 모의 deploy/vm/sim/rehearsal, scripts/vm_rehearsal.sh: 127.0.0.1 공개만, Docker 소켓 없음, 소유 표식 정리(--down)
+실제 VM·Docker 데몬은 쓰지 않는다(scripts/vm_rehearsal.sh 가 모의 위에서 실제로 돌린다).
+"""
+from __future__ import annotations
+
+import base64
+import gzip
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+from lab.tools import vm_bundle, vm_state
+
+ROOT = Path(__file__).resolve().parents[2]
+PS1 = ROOT / "deploy" / "virtualbox" / "n2sf.ps1"
+INSTALL = ROOT / "deploy" / "vm" / "common" / "install-bundle.sh"
+VMSH = ROOT / "deploy" / "vm" / "common" / "n2sf-vm.sh"
+REHEARSAL = ROOT / "deploy" / "vm" / "sim" / "rehearsal"
+SUBCOMMANDS = ("doctor", "vm-prepare", "build", "push", "up", "down", "status", "logs", "check", "regress", "token", "ui",
+               "attack", "send", "observe", "path2", "wait", "resume", "reset")
+VM_PORTS = {"gw": 2231, "term1": 2232, "term2": 2233, "relay": 2234, "node": 2235}
+
+
+def _bash() -> str:
+    if os.name == "nt":
+        git = shutil.which("git")
+        for parent in Path(git).resolve().parents if git else []:
+            bash = parent / "bin" / "bash.exe"
+            if bash.is_file() and ((parent / "git-bash.exe").is_file() or (parent / "usr" / "bin").is_dir()):
+                return str(bash)
+        pytest.skip("Git Bash 필요")
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("bash 필요")
+    return bash
+
+
+def _powershell() -> str:
+    exe = shutil.which("powershell.exe") if os.name == "nt" else None
+    if not exe:
+        pytest.skip("Windows PowerShell 5.1(powershell.exe) 필요")
+    return exe
+
+
+def _ps_run(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PS1), *args], cwd=ROOT,
+                          capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=120)
+
+
+# PC 도구(n2sf.ps1) --------------------------------------------------------------------------------------------------
+
+
+def test_pc_tool_is_utf8_bom_without_powershell7_only_syntax():
+    data = PS1.read_bytes()
+    assert data.startswith(b"\xef\xbb\xbf")  # 한국어가 들어 있어 5.1 이 UTF-8 로 읽도록
+    code = "\n".join(line for line in data[3:].decode("utf-8").splitlines() if not line.lstrip().startswith("#"))
+    for ps7 in ("??", "?.", "-Parallel", "$PSStyle", "Join-String", "-AsHashtable", "ConvertFrom-Json -Depth", "clean {"):
+        assert ps7 not in code, ps7
+
+
+def test_pc_tool_parses_with_windows_powershell_5():
+    exe = _powershell()
+    script = ("$e=$null; $t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:N2SF_PS1, [ref]$t, [ref]$e); "
+              "'{0} {1}' -f $PSVersionTable.PSVersion.Major, $e.Count; $e | ForEach-Object { $_.Extent.StartLineNumber.ToString() + ': ' + $_.Message }")
+    r = subprocess.run([exe, "-NoProfile", "-Command", script], env={**os.environ, "N2SF_PS1": str(PS1)},
+                       capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=120)
+    assert r.stdout.splitlines()[0] == "5 0", r.stdout + r.stderr
+
+
+def test_pc_tool_help_lists_every_subcommand_and_reports_config_errors(tmp_path):
+    r = _ps_run("help")
+    assert r.returncode == 0, r.stdout + r.stderr
+    # 명령 칸: "  doctor  ..." 또는 "  up | down  ..."
+    listed = {w for m in re.finditer(r"^  ([a-z0-9-]+(?: \| [a-z0-9-]+)*)", r.stdout, re.M) for w in m.group(1).split(" | ")}
+    assert set(SUBCOMMANDS) <= listed, set(SUBCOMMANDS) - listed
+    r = _ps_run("-Config", str(tmp_path / "missing.json"), "status")
+    assert r.returncode == 2 and "설정 파일이 없다" in r.stdout
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    r = _ps_run("-Config", str(bad), "status")
+    assert r.returncode == 2 and "설정 파일 JSON 오류" in r.stdout
+    r = _ps_run("-Config", str(REHEARSAL / "rehearsal.config.json"), "no-such-command")
+    assert r.returncode != 0
+
+
+def _keys(obj) -> set[str]:
+    if isinstance(obj, dict):
+        return set(obj) | {k for v in obj.values() for k in _keys(v)}
+    return set()
+
+
+def test_configs_point_at_the_same_five_vms_and_hold_no_secrets():
+    real = json.loads((ROOT / "deploy" / "virtualbox" / "n2sf.config.json").read_text(encoding="utf-8"))
+    sim = json.loads((REHEARSAL / "rehearsal.config.json").read_text(encoding="utf-8"))
+    for cfg in (real, sim):
+        assert {vm: v["port"] for vm, v in cfg["vms"].items()} == VM_PORTS
+        assert {vm: v["role"] for vm, v in cfg["vms"].items()} == {"gw": "gw", "term1": "term", "term2": "term", "relay": "relay", "node": "node"}
+        assert cfg["ssh_host"] == "127.0.0.1" and cfg["ssh_user"] == "n2sflab"
+        assert not {k.lower() for k in _keys(cfg)} & {"password", "passwd", "secret", "token", "private_key"}  # 열쇠는 경로만
+    assert real["control_url"] == "http://192.168.60.10:8087" and real["ui_port"] == 8090
+    assert real["ssh_key"] == "%USERPROFILE%\\.ssh\\id_ed25519" and real["vbox"]["node_memory_mb"] == 2048
+    assert "compose_extra" not in real["vms"]["node"]  # 모의 전용 덮어쓰기는 실제 VM 에 쓰지 않는다
+    assert sim["control_url"] == "http://127.0.0.1:18087" and sim["ui_port"] == 18090
+    assert sim["vms"]["node"]["compose_extra"] == "deploy/vm/sim/rehearsal/node-threads.yml"
+    for k in ("ssh_key", "known_hosts", "dist", "run_dir"):  # 모의 전용 열쇠·묶음은 .run 아래(커밋 안 함)
+        assert sim[k].startswith(".run/vm_rehearsal/"), k
+
+
+# 리허설 모의 compose 와 VM 덮어쓰기 ---------------------------------------------------------------------------------
+
+
+def _compose_loader():
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def tagged(loader, node):
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node)
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node)
+        return loader.construct_scalar(node)
+
+    for tag in ("!reset", "!override"):
+        Loader.add_constructor(tag, tagged)
+    return Loader
+
+
+def test_rehearsal_hosts_publish_only_on_loopback_and_never_get_the_docker_socket():
+    text = (REHEARSAL / "compose.yml").read_text(encoding="utf-8")
+    assert "docker.sock" not in text
+    c = yaml.safe_load(text)
+    ports = sorted(p for s in c["services"].values() for p in s.get("ports", []))
+    assert ports == sorted([f"127.0.0.1:{p}:22" for p in VM_PORTS.values()] + ["127.0.0.1:18087:8087"])
+    # VirtualBox 내부 네트워크·host-only 자리: 실제 VM 과 같은 대역의 internal 망
+    subnets = {n: c["networks"][n]["ipam"]["config"][0]["subnet"] for n in ("pub", "ext", "cloud", "mgmt")}
+    assert subnets == {"pub": "10.10.1.0/24", "ext": "10.20.1.0/24", "cloud": "10.30.1.0/24", "mgmt": "192.168.60.0/24"}
+    assert all(c["networks"][n]["internal"] is True for n in subnets)
+    for kind in ("networks", "volumes"):
+        for name, spec in c[kind].items():
+            assert "n2sf.check.owner" in spec["labels"] and spec["name"].startswith("n2sf-rh-"), (kind, name)
+    assert all(s["cpus"] == 1 for n, s in c["services"].items() if n != "mgmtpc")  # 실제 VM 다섯 대 모두 1 vCPU
+    assert c["services"]["node"]["mem_limit"] == "2048m"
+    assert {n: s["interface_name"] for n, s in c["services"]["gw"]["networks"].items()} == {
+        "nat-gw": "enp0s3", "pub": "enp0s8", "ext": "enp0s9", "mgmt": "enp0s10"}
+    mgmtpc = c["services"]["mgmtpc"]
+    assert "privileged" not in mgmtpc and mgmtpc["cap_drop"] == ["ALL"] and mgmtpc["read_only"] is True
+    # 특권 컨테이너는 리허설 모의에서만
+    for path in [ROOT / "docker-compose.yml", ROOT / "deploy" / "compose.gpt2.yml", *ROOT.glob("deploy/vm/*/compose*.yml")]:
+        assert "privileged" not in path.read_text(encoding="utf-8"), path
+    host = (REHEARSAL / "Dockerfile.host").read_text(encoding="utf-8")
+    assert "COPY deploy/vm/common/guard.nft /etc/n2sf/guard.nft" in host
+    assert re.search(r"^FROM ubuntu:24\.04@sha256:[0-9a-f]{64}$", host, re.M)
+
+
+def test_term_ui_override_is_a_unix_socket_in_the_terminal_namespace():
+    c = yaml.load((ROOT / "deploy" / "vm" / "term" / "compose.ui.yml").read_text(encoding="utf-8"), Loader=_compose_loader())
+    ui = c["services"]["terminal_ui"]
+    assert ui["network_mode"] == "service:terminal" and ui["networks"] == {}  # 새 NIC 주소 없음
+    assert "ports" not in ui and ui["profiles"] == []
+    assert ui["command"][-2:] == ["--uds", "/run/n2sf-ui/termui.sock"]
+    assert ui["group_add"] == ["${N2SF_UI_GID:?install-bundle.sh 가 .env 에 SSH 사용자 그룹을 쓴다}"]
+    assert c["services"]["terminal_ui_gate"]["profiles"] == ["not-on-this-vm"]  # TCP 공개 중계는 VM 에 두지 않는다
+    extra = yaml.safe_load((REHEARSAL / "node-threads.yml").read_text(encoding="utf-8"))
+    assert extra == {"services": {"node": {"environment": {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}}}}
+
+
+# 묶음 도구(vm_bundle) -----------------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def dist(tmp_path_factory):
+    d = tmp_path_factory.mktemp("vmdist")
+    images = d / "work" / "images"
+    images.mkdir(parents=True)
+    for role in vm_bundle.ROLES:
+        (images / f"{role}.tar").write_bytes(f"fake image {role}".encode())
+    assert vm_bundle.build(d, "mock", "test") == 0
+    return d
+
+
+def test_each_bundle_holds_only_its_own_keys_and_no_pc_only_key(dist):
+    table = vm_state.secrets_by_vm()
+    assert vm_bundle.check(dist) == 0
+    for role in vm_bundle.ROLES:
+        folder = dist / "vm-bundles" / role
+        names = set(vm_bundle.state_names(folder / "state.tar.gz"))
+        assert not {n.split("/")[0] for n in names} & set(vm_bundle.PC_KEEP), role  # 정책 서명·시험 발급자 열쇠 없음
+        foreign = {rel for vm, rels in table.items() if vm != role for rel in rels}
+        assert not names & foreign, role
+        assert {r for r in table[role] if not r.startswith("iam/")} <= names, role
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["role"] == role and manifest["images"] == vm_bundle.role_images("mock")[role]
+        assert set(manifest["secrets"]) == names & set(table[role])
+        assert sorted(p.name for p in folder.iterdir()) == sorted(
+            ["SHA256SUMS", "code.tar.gz", "images.tar.gz", "install-bundle.sh", "manifest.json", "state.tar.gz"])
+    for rel in table["pc"]:
+        assert (dist / "pc-state" / rel).is_file(), rel
+
+
+def test_state_archive_modes_keep_secrets_from_the_ssh_user(dist):
+    with tarfile.open(dist / "vm-bundles" / "gw" / "state.tar.gz") as tar:
+        modes = {m.name: m.mode for m in tar.getmembers()}
+    assert modes["state"] == 0o711  # SSH 사용자는 목록을 못 보고 자기 소유 policy_live 로만 지나간다
+    secret = [n for n in modes if n.startswith("state/") and not n.startswith("state/policy_live")]
+    assert secret and all(modes[n] in (0o700, 0o600) for n in secret)
+
+
+def test_code_archive_has_no_state_secrets_or_weights(dist):
+    for role in vm_bundle.ROLES:
+        with tarfile.open(dist / "vm-bundles" / role / "code.tar.gz") as tar:
+            names = tar.getnames()
+        assert "deploy/vm/common/install-bundle.sh" in names and "deploy/vm/common/n2sf-vm.sh" in names
+        assert not [n for n in names if re.match(r"(state|secure|dist|\.run|run|lab/models/hf)/", n) or n.rsplit("/", 1)[-1] == ".env"]
+        assert not [n for n in names if n.endswith((".safetensors", ".bin", ".pyc"))]
+        assert any(n.startswith("frontend/dist/") for n in names) == (role == "gw" and (ROOT / "frontend" / "dist").is_dir())
+
+
+def test_build_keeps_existing_bundles_unless_forced(dist, capsys):
+    before = {p: p.stat().st_mtime_ns for p in (dist / "vm-bundles").rglob("*")}
+    assert vm_bundle.build(dist, "mock") == 0
+    assert "다시 만들려면 -Force" in capsys.readouterr().out
+    assert {p: p.stat().st_mtime_ns for p in (dist / "vm-bundles").rglob("*")} == before
+
+
+def test_sha256_list_catches_tampering_missing_and_extra_files(dist, tmp_path):
+    folder = tmp_path / "relay"
+    shutil.copytree(dist / "vm-bundles" / "relay", folder)
+    assert vm_bundle.verify_sums(folder) == []
+    with (folder / "state.tar.gz").open("r+b") as f:
+        f.seek(20)
+        b = f.read(1)
+        f.seek(20)
+        f.write(bytes([b[0] ^ 1]))
+    (folder / "extra.bin").write_bytes(b"x")
+    assert vm_bundle.verify_sums(folder) == ["extra.bin", "state.tar.gz"]
+    assert vm_bundle.verify_sums(folder, hashes=False) == ["extra.bin"]
+    (folder / "manifest.json").unlink()
+    assert "manifest.json" in vm_bundle.verify_sums(folder)
+    (folder / "SHA256SUMS").unlink()
+    assert vm_bundle.verify_sums(folder) == ["SHA256SUMS"]
+
+
+def test_check_flags_a_pc_only_key_slipped_into_a_bundle(dist, tmp_path, capsys):
+    d = tmp_path / "dist"
+    shutil.copytree(dist / "vm-bundles", d / "vm-bundles")
+    shutil.copytree(dist / "pc-state", d / "pc-state")
+    st = d / "vm-bundles" / "relay" / "state.tar.gz"
+    with tarfile.open(st) as src:
+        members = [(m, src.extractfile(m).read() if m.isfile() else None) for m in src.getmembers()]
+    with tarfile.open(st, "w:gz") as dst:
+        for m, data in members:
+            dst.addfile(m, io.BytesIO(data) if data is not None else None)
+        info = tarfile.TarInfo("state/issuer/issuer_private.json")
+        info.size = 2
+        dst.addfile(info, io.BytesIO(b"{}"))
+    vm_bundle.write_sums(st.parent)
+    capsys.readouterr()
+    assert vm_bundle.check(d) == 1
+    assert "들어 있으면 안 되는 것: issuer/issuer_private.json" in capsys.readouterr().out
+
+
+def _claims(token: str) -> dict:
+    p = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+
+
+def _tool(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "lab.tools.vm_bundle", *args], cwd=ROOT, capture_output=True,
+                          encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}, check=False, timeout=120)
+
+
+def test_tokens_come_from_pc_state_and_admin_tokens_are_never_printed(dist, tmp_path):
+    pc = tmp_path / "pc"
+    shutil.copytree(dist / "pc-state", pc)
+    r = _tool("token-env", "--pc-state", str(pc), "--ttl", "60")
+    assert r.returncode == 0 and [line.split("=", 1)[0] for line in r.stdout.splitlines()] == ["N2SF_TOKEN", "N2SF_TOKEN_EXPERIMENTER"]
+    r = _tool("admin-tokens", "--pc-state", str(pc), "--ttl", "120")
+    assert r.returncode == 0 and "eyJ" not in r.stdout + r.stderr  # 값은 파일에만
+    ca = _claims((pc / "tokens" / "admin-a.txt").read_text(encoding="utf-8"))
+    cb = _claims((pc / "tokens" / "admin-b.txt").read_text(encoding="utf-8"))
+    assert ca["sub"] != cb["sub"]  # 재개 요청(A)과 승인(B)은 다른 계정이어야 한다
+    assert all(0 < c["exp"] - time.time() <= 120 for c in (ca, cb))
+    r = _tool("token", "--pc-state", str(pc), "--kinds", "user,admin-root")
+    assert r.returncode != 0 and "알 수 없는 토큰 종류" in r.stderr
+
+
+def test_policy_signing_on_the_pc_raises_the_issue_and_switches_path2(dist, tmp_path):
+    pc = tmp_path / "pc"
+    shutil.copytree(dist / "pc-state", pc)
+    on = vm_bundle.sign_policy(pc, ["ohttp_only"])
+    off = vm_bundle.sign_policy(pc, [])
+    assert off["issue"] > on["issue"]
+    assert on["experiments"]["ohttp_only"] is True and off["experiments"]["ohttp_only"] is False
+    live = json.loads((pc / "policy_live" / "policy_bundle.json").read_text(encoding="utf-8"))
+    assert live["issue"] == off["issue"] and live["policy_version"] == off["policy_version"]
+
+
+def test_regress_plan_covers_the_22_rows_once_in_suite_order():
+    plan = vm_bundle.regress_plan()
+    rows = []
+    for s in plan["steps"]:
+        sub = s.get("sub", [])
+        if sub[:1] == ["run"]:
+            rows += [x for x in sub[1:] if not x.startswith("--")]
+        if "row" in s:
+            rows.append(s["row"])
+    expected = ["A01", *[f"B{i:02d}" for i in range(1, 14)], "C01", "C02", "C03", "C06", "C04", "C05", "C07", "C08"]
+    assert rows == expected and plan["expect"] == 22
+    assert {"policy": []} in plan["finally"]  # 끝나면 기본 정책으로
+
+
+# VM 안 스크립트(가짜 docker·sudo) -----------------------------------------------------------------------------------
+
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+echo "docker $*" >> "$FAKE_LOG"
+case "$1" in
+  load) echo "Loaded image: fake:local" ;;
+  exec)
+    [ -n "${N2SF_TOKEN:-}" ] && echo "env N2SF_TOKEN set" >> "$FAKE_LOG"
+    [ -n "${N2SF_TOKEN_ADMIN:-}" ] && echo "env N2SF_TOKEN_ADMIN set" >> "$FAKE_LOG"
+    echo "N2SF-RESULT {}"; echo "R01 결과 줄" ;;
+  compose)
+    shift
+    case "$*" in
+      *"config --services"*) printf 'svc-a\nsvc-b\n' ;;
+      *"ps -q"*) echo cid123 ;;
+    esac ;;
+esac
+exit 0
+"""
+FAKE_SUDO = r"""#!/usr/bin/env bash
+echo "sudo $*" >> "$FAKE_LOG"
+if [ "$1" = -n ]; then
+  shift
+  if [ "$1" = true ]; then [ -z "${FAKE_SUDO_PASSWORD:-}" ]; exit $?; fi
+  exit 1
+fi
+case "$1" in
+  -v) exit 1 ;;
+  test) shift; test "$@"; exit $? ;;
+  install) shift; while [ $# -gt 0 ]; do case "$1" in -o|-g|-m) shift 2 ;; -d) shift ;; *) mkdir -p "$1"; shift ;; esac; done ;;
+esac
+exit 0
+"""
+FAKE_PYTHON = '#!/usr/bin/env bash\nexec "$PYEXE" "$@"\n'
+# Windows 의 Git Bash install 은 NTFS 에서 권한을 바꾸지 못해 실패한다. Windows 에서만 폴더를 만들고 요청한 권한을 기록한다
+FAKE_INSTALL = r"""#!/usr/bin/env bash
+echo "install $*" >> "$FAKE_LOG"
+while [ $# -gt 0 ]; do case "$1" in -o|-g|-m) shift 2 ;; -d) shift ;; *) mkdir -p "$1"; shift ;; esac; done
+exit 0
+"""
+# Windows 경로를 Git Bash 경로로 바꿔 넘긴다(리눅스에서는 그대로). Git 의 bin/bash.exe 는 /usr/bin 을 PATH 앞에 넣으므로
+# 가짜 명령 폴더를 다시 맨 앞에 둔다
+WRAP = ('p() { if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf %s "$1"; fi; }; '
+        'export PATH="$(p "$FAKE_BIN"):$PATH" N2SF_LAB_DIR="$(p "$N2SF_LAB_DIR")" FAKE_LOG="$(p "$FAKE_LOG")"; '
+        's="$(p "$1")"; shift; exec bash "$s" "$@"')
+
+
+@pytest.fixture()
+def fakes(tmp_path):
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    fakes_ = [("docker", FAKE_DOCKER), ("sudo", FAKE_SUDO), ("python3", FAKE_PYTHON)]
+    if os.name == "nt":
+        fakes_.append(("install", FAKE_INSTALL))
+    for name, text in fakes_:
+        (bin_dir / name).write_text(text, encoding="utf-8", newline="\n")
+        (bin_dir / name).chmod(0o755)
+    log = tmp_path / "calls.log"
+    log.touch()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("N2SF_")}
+    env.update(PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], FAKE_BIN=str(bin_dir), FAKE_LOG=str(log), PYEXE=Path(sys.executable).as_posix(),
+               PYTHONIOENCODING="utf-8", N2SF_LAB_DIR=str(tmp_path / "home" / "n2sf-lab"))
+    return env, log
+
+
+def _sh(script: Path, *args: str, env: dict, stdin: str = "") -> subprocess.CompletedProcess:
+    return subprocess.run([_bash(), "-c", WRAP, "wrap", str(script), *args], env=env, input=stdin,
+                          capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=120)
+
+
+def _tar_gz(path: Path, files: dict[str, str]) -> None:
+    with tarfile.open(path, "w:gz") as tar:
+        for name, text in files.items():
+            data = text.encode("utf-8")
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+
+
+def _bundle(folder: Path, role: str, *, ui: bool = True, model: str = "mock") -> Path:
+    folder.mkdir(parents=True)
+    compose = "services:\n  terminal:\n    image: n2sf-terminal:local\n" + ("  terminal_ui:\n    image: n2sf-terminal:local\n" if ui else "")
+    _tar_gz(folder / "code.tar.gz", {"docker-compose.yml": compose, f"deploy/vm/{role}/compose.override.yml": "services: {}\n",
+                                     "deploy/vm/term/compose.ui.yml": "services: {}\n", "deploy/compose.gpt2.yml": "services: {}\n"})
+    state = {"state/core/key.json": "{}"}
+    if role == "gw":
+        state["state/policy_live/policy_bundle.json"] = json.dumps({"policy_version": "p-test", "issue": 1})
+    _tar_gz(folder / "state.tar.gz", state)
+    (folder / "images.tar.gz").write_bytes(gzip.compress(b"fake image"))
+    (folder / "manifest.json").write_text(json.dumps({"format": 1, "role": role, "model": model, "images": vm_bundle.role_images(model)[role],
+                                                      "secrets": ["core/key.json"]}), encoding="utf-8")
+    shutil.copyfile(INSTALL, folder / "install-bundle.sh")
+    vm_bundle.write_sums(folder)
+    return folder / "install-bundle.sh"
+
+
+def _old_lab(env: dict) -> Path:
+    lab = Path(env["N2SF_LAB_DIR"])
+    lab.mkdir(parents=True)
+    (lab / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    (lab / "old.txt").write_text("old lab", encoding="utf-8")
+    return lab
+
+
+@pytest.mark.parametrize("script", ["deploy/vm/common/install-bundle.sh", "deploy/vm/common/n2sf-vm.sh", "scripts/vm_rehearsal.sh",
+                                    "deploy/vm/sim/rehearsal/host-entrypoint.sh", "deploy/vm/sim/rehearsal/make-oldlab.sh"])
+def test_vm_side_scripts_parse(script):
+    r = subprocess.run([_bash(), "-n", script], cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace", check=False)
+    assert r.returncode == 0, r.stderr
+
+
+def test_install_archives_the_old_lab_and_writes_the_term_env(tmp_path, fakes):
+    env, log = fakes
+    lab = _old_lab(env)
+    script = _bundle(tmp_path / "bundle", "term")
+    r = _sh(script, "term", "--term-addr", "10.10.1.22", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    old = [p for p in lab.parent.iterdir() if p.name.startswith("n2sf-lab.old-")]
+    assert len(old) == 1 and (old[0] / "old.txt").read_text(encoding="utf-8") == "old lab"  # 지우지 않고 보관
+    dotenv = (lab / ".env").read_text(encoding="utf-8")
+    assert "N2SF_TERM_ADDR=10.10.1.22" in dotenv
+    assert re.search(r"^COMPOSE_FILE=docker-compose.yml:deploy/vm/term/compose.override.yml:deploy/vm/term/compose.ui.yml$", dotenv, re.M)
+    assert re.search(r"^N2SF_UI_GID=\d+$", dotenv, re.M) and "N2SF_UI_SOCK_DIR=./run/ui" in dotenv
+    assert (lab / "run" / "ui").is_dir() and (lab / "state" / "core" / "key.json").is_file()
+    assert json.loads((lab / ".n2sf-bundle.json").read_text(encoding="utf-8"))["role"] == "term"
+    calls = log.read_text(encoding="utf-8")
+    # 소켓 폴더는 SSH 사용자와 그 그룹만(run 0750, run/ui 2770: 새 소켓·토큰 파일이 폴더 그룹을 물려받는다)
+    if os.name == "nt":
+        assert re.search(r"^install -d -m 750 \S*/run$", calls, re.M) and re.search(r"^install -d -m 2770 \S*/run/ui$", calls, re.M)
+    else:
+        assert (lab / "run").stat().st_mode & 0o7777 == 0o750 and (lab / "run" / "ui").stat().st_mode & 0o7777 == 0o2770
+    assert "docker compose down --remove-orphans" in calls and "docker load -i" in calls
+    assert "sudo chown -R 10001:10001" in calls and "curl" not in calls and " pull" not in calls  # 인터넷 없이
+    assert not (tmp_path / "bundle" / "images.tar.gz").exists() and (tmp_path / "bundle" / "manifest.json").is_file()
+
+
+def test_install_without_the_ui_service_leaves_out_the_ui_override(tmp_path, fakes):
+    env, _ = fakes
+    r = _sh(_bundle(tmp_path / "bundle", "term", ui=False), "term", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    dotenv = (Path(env["N2SF_LAB_DIR"]) / ".env").read_text(encoding="utf-8")
+    assert "compose.ui.yml" not in dotenv and "N2SF_UI_GID" not in dotenv and "N2SF_TERM_ADDR=10.10.1.21" in dotenv
+
+
+def test_install_gw_and_node_env(tmp_path, fakes):
+    env, log = fakes
+    r = _sh(_bundle(tmp_path / "gw", "gw"), "gw", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lab = Path(env["N2SF_LAB_DIR"])
+    dotenv = (lab / ".env").read_text(encoding="utf-8")
+    assert "S_STORE=./secure/sealed_audit" in dotenv and (lab / "secure" / "sealed_audit").is_dir()
+    assert re.search(r"^COMPOSE_FILE=docker-compose.yml:deploy/vm/gw/compose.override.yml$", dotenv, re.M)
+    # 운영 중 정책 폴더는 SSH 사용자 소유로 돌려놓는다(PC 가 서명한 공개 묶음을 바꿔 넣는 곳)
+    assert re.search(r"^sudo chown -R \d+:\d+ \S*state/policy_live$", log.read_text(encoding="utf-8"), re.M)
+    r = _sh(_bundle(tmp_path / "node", "node", model="gpt2"), "node", "--compose-extra", "deploy/vm/sim/rehearsal/node-threads.yml", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    dotenv = (lab / ".env").read_text(encoding="utf-8")
+    assert re.search(r"^COMPOSE_FILE=docker-compose.yml:deploy/vm/node/compose.override.yml:deploy/compose.gpt2.yml"
+                     r":deploy/vm/sim/rehearsal/node-threads.yml$", dotenv, re.M)
+    assert len([p for p in lab.parent.iterdir() if p.name.startswith("n2sf-lab.old-")]) == 1  # gw 배포를 보관
+
+
+def test_install_refuses_a_damaged_or_foreign_bundle_without_touching_the_old_lab(tmp_path, fakes):
+    env, log = fakes
+    lab = _old_lab(env)
+    script = _bundle(tmp_path / "bundle", "term")
+    r = _sh(script, "relay", env=env)
+    assert r.returncode == 3 and "용이다" in r.stderr
+    with (tmp_path / "bundle" / "code.tar.gz").open("ab") as f:
+        f.write(b"x")
+    r = _sh(script, "term", env=env)
+    assert r.returncode == 3 and "sha256" in r.stderr
+    assert (lab / "old.txt").is_file() and not [p for p in lab.parent.iterdir() if ".old-" in p.name]
+    assert "compose down" not in log.read_text(encoding="utf-8")
+
+
+def test_install_explains_why_sudo_is_needed_and_stops_without_a_terminal(tmp_path, fakes):
+    env, _ = fakes
+    lab = _old_lab(env)
+    r = _sh(_bundle(tmp_path / "bundle", "gw"), "gw", env={**env, "FAKE_SUDO_PASSWORD": "1"})
+    assert r.returncode == 4
+    assert "관리자 권한(sudo)이 필요하다" in r.stdout and "상태 폴더 소유자" in r.stdout and "gocryptfs" in r.stdout
+    assert "터미널이 없다" in r.stderr and (lab / "old.txt").is_file()
+
+
+def _deployed(env: dict, role: str) -> Path:
+    lab = Path(env["N2SF_LAB_DIR"])
+    (lab / "run" / "ui").mkdir(parents=True)
+    (lab / ".env").write_text("COMPOSE_FILE=docker-compose.yml\n", encoding="utf-8")
+    (lab / ".n2sf-bundle.json").write_text(json.dumps({"role": role}), encoding="utf-8")
+    return lab
+
+
+def _jwt(exp: float) -> str:
+    def enc(d: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    return f"{enc({'alg': 'EdDSA'})}.{enc({'exp': int(exp)})}.c2ln"
+
+
+def test_vm_token_put_keeps_only_terminal_tokens_and_never_prints_them(fakes):
+    env, _ = fakes
+    lab = _deployed(env, "term")
+    tok = _jwt(time.time() + 3600)
+    r = _sh(VMSH, "token-put", env=env, stdin=json.dumps({"user": tok, "experimenter": tok}))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert tok not in r.stdout + r.stderr and "만료" in r.stdout
+    assert json.loads((lab / "run" / "ui" / "token.json").read_text(encoding="utf-8"))["user"] == tok
+    if os.name != "nt":
+        assert (lab / "run" / "ui" / "token.json").stat().st_mode & 0o777 == 0o640
+    r = _sh(VMSH, "token-put", env=env, stdin=json.dumps({"admin": tok}))
+    assert r.returncode == 1 and not (lab / "run" / "ui" / "token.json").exists()  # 관리자 토큰은 단말에 두지 않는다
+    missing = _sh(VMSH, "token-put", env={**env, "N2SF_LAB_DIR": str(lab.parent / "other")}, stdin="{}")
+    assert missing.returncode == 3 and "push" in missing.stderr
+
+
+def test_vm_attack_send_passes_token_names_only_and_hides_result_lines(fakes):
+    env, log = fakes
+    _deployed(env, "term")
+    r = _sh(VMSH, "attack-send", "R01", env=env, stdin="N2SF_TOKEN=secret-user\nN2SF_TOKEN_ADMIN=secret-admin\n")
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "docker exec -e N2SF_TOKEN -e N2SF_ATTACK_RESULTS=- cid123 python3 -m lab.terminal.attack send R01" in calls
+    assert "secret" not in calls and "env N2SF_TOKEN set" in calls and "N2SF_TOKEN_ADMIN" not in calls
+    assert "R01 결과 줄" in r.stdout and "N2SF-RESULT" not in r.stdout
+    r = _sh(VMSH, "run", "A01", env=env)
+    assert r.returncode == 2 and "토큰을 받지 못했다" in r.stderr
+
+
+def test_vm_policy_put_is_gw_only_and_atomic(fakes):
+    env, _ = fakes
+    lab = _deployed(env, "term")
+    incoming = lab / "incoming.json"
+    incoming.write_text(json.dumps({"policy_version": "p-x", "issue": 7}), encoding="utf-8")
+    r = _sh(VMSH, "policy-put", "incoming.json", env=env)
+    assert r.returncode == 2 and "gw 에만" in r.stderr
+    (lab / ".n2sf-bundle.json").write_text(json.dumps({"role": "gw"}), encoding="utf-8")
+    r = _sh(VMSH, "policy-put", "incoming.json", env=env)
+    assert r.returncode == 0 and "p-x 발행 7" in r.stdout, r.stdout + r.stderr
+    assert json.loads((lab / "state" / "policy_live" / "policy_bundle.json").read_text(encoding="utf-8"))["issue"] == 7
+    assert not incoming.exists() and not list((lab / "state" / "policy_live").glob(".put-*"))
+
+
+# 리허설 실행기(scripts/vm_rehearsal.sh) -----------------------------------------------------------------------------
+
+
+def test_rehearsal_script_drives_the_same_pc_tool_and_cleans_only_its_own():
+    text = (ROOT / "scripts" / "vm_rehearsal.sh").read_text(encoding="utf-8")
+    assert "bash scripts/vm_rehearsal.sh --down 으로 정리한다" in text and '"--down"' in text
+    assert "check_owner_init || exit 1" in text and "check_cleanup_owned " in text and "source scripts/check_cleanup.sh" in text
+    assert """trap 'finish_check "$?" vm_rehearsal' EXIT""" in text and "trap cleanup EXIT" not in text
+    assert "docker.sock" not in text and "prune" not in text
+    assert 'deploy/virtualbox/n2sf.ps1 -Config "$CFG"' in text
+    order = ["doctor", "build", "push", "up", "status", "check", "regress", "token", "attack R01", "send R01", "attack off",
+             "wait suspended", "send APV", "resume", "send OK", "observe relay", "down"]
+    pos = []
+    for step in order:
+        m = re.search(r'^\s*pc "[^"]*" ' + re.escape(step) + r'(\s|$)', text[pos[-1] if pos else 0:], re.M)
+        assert m, step
+        pos.append((pos[-1] if pos else 0) + m.end())
+
+
+def test_rehearsal_down_removes_only_owned_volumes_and_is_idempotent(tmp_path):
+    bash = _bash()
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("vm_rehearsal.sh", "check_cleanup.sh"):
+        shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+    work = tmp_path / ".run" / "vm_rehearsal"
+    harness = """
+docker() {
+  case "$1 $2" in
+    'ps -aq'|'network ls') return 0 ;;
+    'volume ls')
+      case " $* " in *" --filter label=n2sf.check.owner="*) printf '%s\\n' $OWNED ;; *) printf '%s\\n' $OWNED $FOREIGN ;; esac ;;
+    'volume rm') shift 2; echo "$*" >> volume-rm.log; OWNED="" ;;
+    *) touch unexpected-docker-call; return 99 ;;
+  esac
+}
+source "$0" --down
+"""
+
+    def down(owned: str = "", foreign: str = "") -> subprocess.CompletedProcess:
+        r = subprocess.run([bash, "-c", harness, "scripts/vm_rehearsal.sh"], cwd=tmp_path, capture_output=True, encoding="utf-8",
+                           errors="replace", env={**os.environ, "OWNED": owned, "FOREIGN": foreign}, check=False)
+        assert not (tmp_path / "unexpected-docker-call").exists(), r.stdout + r.stderr
+        return r
+
+    for _ in range(2):
+        r = down()
+        assert r.returncode == 0 and "정리할 것 없음" in r.stdout
+    assert down(foreign="n2sf-rh-gw-docker").returncode == 1  # 소유 표식 없이 남은 볼륨은 지우지 않는다
+    work.mkdir(parents=True)
+    (work / "owner").write_text("b" * 32 + "\n", encoding="utf-8", newline="\n")
+    r = down(owned="n2sf-rh-gw-docker", foreign="n2sf-rh-other")
+    assert r.returncode == 1 and "다른 자원" in r.stderr and (work / "owner").is_file()
+    assert not (tmp_path / "volume-rm.log").exists()
+    r = down(owned="n2sf-rh-gw-docker n2sf-rh-node-docker")
+    assert r.returncode == 0 and not work.exists(), r.stdout + r.stderr
+    assert (tmp_path / "volume-rm.log").read_text(encoding="utf-8").split() == ["n2sf-rh-gw-docker", "n2sf-rh-node-docker"]
+    assert down().returncode == 0

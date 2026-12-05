@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# VM 안 조작 도구. PC 의 deploy/virtualbox/n2sf.ps1 이 SSH 로 부른다(VM 에서 직접 써도 된다). ~/n2sf-lab 에서 돈다.
+#   bash ~/n2sf-lab/deploy/vm/common/n2sf-vm.sh <명령> [인자]
+#   up | down | status | health | logs [서비스] [줄수] | info
+#   ctl <relay|node> <ctl 인자...>       그 VM 컨테이너 안에서 lab.tools.ctl(자기 자신 127.0.0.1 에만 명령, FR-OPS-06)
+#   run <ID...> [--experimenter]          term: 22건 시나리오(lab.terminal.run). 토큰은 표준 입력 'NAME=값' 줄로만 받는다
+#   attack-send <R01|...|OK|APV>          term: 공격·정상 요청 한 건(lab.terminal.attack send). 토큰은 표준 입력으로
+#   bypass                                relay: C08 우회 시도(lab.tools.bypass)
+#   probe [@서비스] <주소[:포트]...>      도달 확인(deploy/vm/common/probe.py). 기본은 term 의 단말 컨테이너에서
+#   observe <relay|node> [N]              relay·node: 본 것 요약(deploy/vm/common/observe.py)
+#   policy-put [파일]                      gw: 서명된 정책 묶음(파일 또는 표준 입력)을 운영 중 정책 폴더에 원자적으로 바꿔 넣음
+#   token-put                             term: 표준 입력의 단말 토큰 JSON 을 단말 화면 토큰 파일(0640)로
+#   ui-check                              term: 단말 화면 소켓이 있고 SSH 사용자가 열 수 있는지
+# 토큰·열쇠 값은 명령줄·출력에 쓰지 않는다(docker exec -e 는 이름만 넘겨 이 셸의 환경에서 읽게 한다).
+set -uo pipefail
+export LC_ALL=C.UTF-8
+L="${N2SF_LAB_DIR:-$HOME/n2sf-lab}"
+cd "$L" 2>/dev/null || { echo "배포 폴더가 없다: $L (PC 에서 push 를 먼저 한다)" >&2; exit 3; }
+[ -f .env ] || { echo "배포 설정(.env)이 없다: $L (PC 에서 push 를 먼저 한다)" >&2; exit 3; }
+DC="docker compose"
+CMD="${1:-status}"
+shift || true
+TOKEN_NAMES="N2SF_TOKEN N2SF_TOKEN_EXPERIMENTER"
+
+role() { python3 -c "import json; print(json.load(open('.n2sf-bundle.json', encoding='utf-8'))['role'])" 2>/dev/null || echo "?"; }
+cid() { local id; id=$($DC ps -q "$1" 2>/dev/null | head -1); [ -n "$id" ] || { echo "컨테이너가 없다: $1 (up 을 먼저 한다)" >&2; return 1; }; echo "$id"; }
+# 표준 입력의 'NAME=값' 줄 중 허용한 이름만 export(값은 출력하지 않는다)
+read_tokens() {
+  local line name
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    name="${line%%=*}"
+    case " $TOKEN_NAMES " in *" $name "*) export "$name=${line#*=}" ;; esac
+  done
+  [ -n "${N2SF_TOKEN:-}" ] || { echo "토큰을 받지 못했다(PC 에서 발급해 표준 입력으로 넘긴다)" >&2; return 2; }
+}
+env_args() { local n a=""; for n in $TOKEN_NAMES; do [ -n "${!n:-}" ] && a="$a -e $n"; done; echo "$a"; }
+# 원자적으로 쓰기(같은 폴더 임시 파일 → 이름 바꾸기)
+put_file() {
+  local dst="$1" mode="$2" tmp
+  tmp=$(mktemp "$(dirname "$dst")/.put-XXXXXX") || return 1
+  cat > "$tmp" || { rm -f "$tmp"; return 1; }
+  [ -s "$tmp" ] || { rm -f "$tmp"; echo "받은 내용이 비어 있다" >&2; return 1; }
+  chmod "$mode" "$tmp" && mv -f "$tmp" "$dst"
+}
+
+case "$CMD" in
+  up)
+    $DC up -d --wait --wait-timeout "${N2SF_UP_TIMEOUT:-300}" 2>&1 | grep -vE '^\s*$' | sed 's/^/  /'
+    rc=${PIPESTATUS[0]}
+    $DC ps --format '  {{.Service}}: {{.State}} {{.Health}}'
+    exit "$rc" ;;
+  down)
+    $DC down --remove-orphans -t "${N2SF_DOWN_TIMEOUT:-20}" 2>&1 | sed 's/^/  /'
+    exit "${PIPESTATUS[0]}" ;;
+  status|health)
+    svcs=$($DC config --services 2>/dev/null | sort)
+    bad=0
+    for s in $svcs; do
+      line=$($DC ps -a --format '{{.State}} {{.Health}}' "$s" 2>/dev/null | head -1)
+      state="${line%% *}"; health="${line#* }"; [ "$health" = "$line" ] && health=""
+      [ -n "$state" ] || state="없음"
+      ok=1
+      { [ "$state" = running ] && { [ -z "$health" ] || [ "$health" = healthy ]; }; } || ok=0
+      [ "$ok" = 1 ] || bad=$((bad + 1))
+      [ "$CMD" = status ] && printf '  %-18s %-8s %s\n' "$s" "$state" "${health:--}"
+    done
+    if [ "$CMD" = status ]; then
+      r=$(role)
+      if [ "$r" = node ] && id=$($DC ps -q node 2>/dev/null | head -1) && [ -n "$id" ]; then
+        m=$(docker exec "$id" python3 -c "import json,urllib.request as u; d=json.load(u.urlopen('http://127.0.0.1:8083/healthz', timeout=5)); print(d.get('model_id','?'), d.get('model_hash','')[:12])" 2>/dev/null)
+        case "$m" in
+          gpt2*) echo "  모델: $m (GPT-2)" ;;
+          "") echo "  모델: 확인 못 함" ;;
+          *) if grep -q 'compose.gpt2.yml' .env; then echo "  모델: $m (주의: GPT-2 가중치가 없어 모의 모델로 물러났다)"; else echo "  모델: $m (모의 모델)"; fi ;;
+        esac
+      fi
+      if [ "$r" = gw ] && [ -f state/policy_live/policy_bundle.json ]; then
+        echo "  운영 중 정책: $(python3 -c "import json; b=json.load(open('state/policy_live/policy_bundle.json', encoding='utf-8')); print(b['policy_version'], '발행', b['issue'], 'transport', b['transport']['mode'])" 2>/dev/null)"
+      fi
+      if [ "$r" = term ]; then
+        if [ -S run/ui/termui.sock ]; then echo "  단말 화면 소켓: 있음(run/ui/termui.sock)"; elif grep -q compose.ui.yml .env; then echo "  단말 화면 소켓: 없음"; fi
+        if [ -f run/ui/token.json ]; then echo "  단말 화면 토큰 파일: 있음($(stat -c '%a' run/ui/token.json))"; elif grep -q compose.ui.yml .env; then echo "  단말 화면 토큰 파일: 없음(PC 에서 token)"; fi
+      fi
+    fi
+    [ "$bad" = 0 ] ;;
+  info)
+    echo "역할 $(role), 폴더 $L"
+    python3 -c "import json; d=json.load(open('.n2sf-bundle.json', encoding='utf-8')); print('묶음', d.get('created'), '출처', d.get('source_rev') or '-', '모델', d.get('model'), '이미지', ' '.join(d.get('images', [])))" 2>/dev/null
+    grep '^COMPOSE_FILE=' .env ;;
+  logs)
+    svc="${1:-}"; n="${2:-80}"
+    # shellcheck disable=SC2086
+    $DC logs --no-color --tail "$n" $svc ;;
+  ctl)
+    svc="${1:?relay|node}"
+    id=$(cid "$svc") || exit 3
+    docker exec "$id" python3 -m lab.tools.ctl "$@" ;;
+  run)
+    read_tokens || exit 2
+    id=$(cid terminal) || exit 3
+    # shellcheck disable=SC2046
+    docker exec $(env_args) "$id" python3 -m lab.terminal.run "$@" ;;
+  attack-send)
+    read_tokens || exit 2
+    id=$(cid terminal) || exit 3
+    # shellcheck disable=SC2046
+    docker exec $(env_args) -e N2SF_ATTACK_RESULTS=- "$id" python3 -m lab.terminal.attack send "$@" | grep -v '^N2SF-RESULT '
+    exit "${PIPESTATUS[0]}" ;;
+  bypass)
+    id=$(cid relay) || exit 3
+    docker exec "$id" python3 -m lab.tools.bypass ;;
+  probe)
+    svc=terminal
+    case "${1:-}" in @*) svc="${1#@}"; shift ;; esac
+    id=$(cid "$svc") || exit 3
+    docker exec -i "$id" python3 - "$@" < deploy/vm/common/probe.py ;;
+  observe)
+    who="${1:?relay|node}"; port=8082; [ "$who" = node ] && port=8083
+    id=$(cid "$who") || exit 3
+    docker exec -i "$id" python3 - "$who" "$port" "${2:-20}" < deploy/vm/common/observe.py ;;
+  policy-put)
+    [ "$(role)" = gw ] || { echo "정책 묶음은 gw 에만 넣는다" >&2; exit 2; }
+    install -d state/policy_live
+    if [ -n "${1:-}" ]; then
+      [ -s "$1" ] || { echo "정책 묶음 파일이 없다: $1" >&2; exit 2; }
+      put_file state/policy_live/policy_bundle.json 644 < "$1" || exit 1
+      rm -f "$1"
+    else
+      put_file state/policy_live/policy_bundle.json 644 || exit 1
+    fi
+    python3 -c "import json; b=json.load(open('state/policy_live/policy_bundle.json', encoding='utf-8')); print('운영 중 정책을 바꿨다:', b['policy_version'], '발행', b['issue'])" ;;
+  token-put)
+    [ "$(role)" = term ] || { echo "단말 화면 토큰은 term 에만 넣는다" >&2; exit 2; }
+    [ -d run/ui ] || { echo "단말 화면 폴더(run/ui)가 없다. 이 배포에는 단말 화면이 없다" >&2; exit 3; }
+    put_file run/ui/token.json 640 || exit 1
+    python3 - run/ui/token.json <<'PY' || { rm -f run/ui/token.json; exit 1; }
+import base64, json, sys, time
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert isinstance(d, dict) and set(d) <= {"user", "experimenter"} and d.get("user"), "user·experimenter 토큰만 둔다"
+for k, t in d.items():
+    p = t.split(".")[1]
+    exp = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["exp"]
+    print(f"단말 화면 토큰({k}): 만료 {time.strftime('%H:%M', time.localtime(exp))}, 남은 {int((exp - time.time()) // 60)}분")
+PY
+    echo "토큰 파일: run/ui/token.json (권한 $(stat -c '%a' run/ui/token.json), 그룹 $(stat -c '%G' run/ui/token.json))" ;;
+  ui-check)
+    [ -S run/ui/termui.sock ] || { echo "단말 화면 소켓이 없다(up 을 했는지, status 의 terminal_ui 를 본다)" >&2; exit 3; }
+    [ -r run/ui/termui.sock ] && [ -w run/ui/termui.sock ] || { echo "SSH 사용자가 소켓을 열 수 없다(그룹 N2SF_UI_GID 확인)" >&2; exit 3; }
+    echo "단말 화면 소켓: $L/run/ui/termui.sock ($(stat -c '%a %U:%G' run/ui/termui.sock))" ;;
+  *)
+    sed -n '2,15p' "$0"; exit 2 ;;
+esac

@@ -27,8 +27,9 @@ check_owned_ids() {
   printf '%s\n' "$owned"
 }
 
+# check_cleanup_owned <컨테이너 필터> <망 필터> [볼륨 필터]: 볼륨 필터는 볼륨을 만드는 검증(vm_rehearsal)만 준다
 check_cleanup_owned() {
-  local marker containers networks
+  local marker containers networks volumes=""
   if [ -L "$WORK" ] || { [ -e "$WORK" ] &&
     { [ ! -d "$WORK" ] || [ "$(cd "$WORK" && pwd -P)" != "$(pwd -P)/$WORK" ]; }; }; then
     echo "정리 거부: $WORK 가 실제 검증 폴더여야 한다" >&2
@@ -37,7 +38,8 @@ check_cleanup_owned() {
   if [ ! -e "$WORK/owner" ] && [ ! -L "$WORK/owner" ]; then
     containers=$(docker ps -aq --filter "$1") || return 1
     networks=$(docker network ls -q --filter "$2") || return 1
-    if [ -z "$containers$networks" ]; then
+    if [ -n "${3:-}" ]; then volumes=$(docker volume ls -q --filter "$3") || return 1; fi
+    if [ -z "$containers$networks$volumes" ]; then
       if [ ! -e "$WORK" ]; then
         echo "정리할 것 없음"
         return 0
@@ -57,16 +59,21 @@ check_cleanup_owned() {
   export N2SF_CHECK_OWNER="$marker"
   containers=$(check_owned_ids docker ps -aq --no-trunc --filter "$1") || return 1
   networks=$(check_owned_ids docker network ls -q --no-trunc --filter "$2") || return 1
+  if [ -n "${3:-}" ]; then volumes=$(check_owned_ids docker volume ls -q --filter "$3") || return 1; fi
   # 이름이 바뀌거나 같은 이름의 자원이 새로 생겨도 확인한 ID에만 작업한다.
   if [ -n "$containers" ]; then
     docker container stop $containers >/dev/null && docker container rm $containers >/dev/null || return 1
+  fi
+  if [ -n "$volumes" ]; then
+    docker volume rm $volumes >/dev/null || return 1
   fi
   if [ -n "$networks" ]; then
     docker network rm $networks >/dev/null || return 1
   fi
   containers=$(docker ps -aq --filter "$1") || return 1
   networks=$(docker network ls -q --filter "$2") || return 1
-  [ -z "$containers$networks" ] || return 1
+  if [ -n "${3:-}" ]; then volumes=$(docker volume ls -q --filter "$3") || return 1; fi
+  [ -z "$containers$networks$volumes" ] || return 1
   rm -rf -- "$WORK" || return 1
   echo "정리: 검증 컨테이너·망·폴더 제거 완료"
 }
