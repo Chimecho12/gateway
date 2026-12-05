@@ -73,6 +73,7 @@ python -m lab.tools.token --role admin --ttl 3600   # 관리자 토큰(호스트
 ```
 
 VM 환경의 화면 주소, 시연 순서, 관리자 토큰 두 개로 승인하는 법은 `docs/demo_runbook.md` 에 있다.
+실제 VirtualBox VM 5대(또는 PC 한 대의 리허설 모의)에 올려 실시간 시연을 처음부터 끝까지 미리 해 보는 단계별 가이드는 `docs/live_demo/GUIDE.md`(붙여 넣을 명령은 `docs/live_demo/COMMANDS.txt`)에 있다.
 
 ### 시험 토큰과 단말(R2-H1)
 

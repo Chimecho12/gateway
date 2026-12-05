@@ -11,6 +11,7 @@
 #   policy-put [파일]                      gw: 서명된 정책 묶음(파일 또는 표준 입력)을 운영 중 정책 폴더에 원자적으로 바꿔 넣음
 #   token-put                             term: 표준 입력의 단말 토큰 JSON 을 단말 화면 토큰 파일(0640)로
 #   ui-check                              term: 단말 화면 소켓이 있고 SSH 사용자가 열 수 있는지
+#   model <status|gpt2|mock> [--check]    node: 열쇠·이미지는 그대로 두고 모델만 바꿔 node 를 다시 띄움(.env 에 compose.mock.yml 붙이기·떼기)
 # 토큰·열쇠 값은 명령줄·출력에 쓰지 않는다(docker exec -e 는 이름만 넘겨 이 셸의 환경에서 읽게 한다).
 set -uo pipefail
 export LC_ALL=C.UTF-8
@@ -35,6 +36,24 @@ read_tokens() {
   [ -n "${N2SF_TOKEN:-}" ] || { echo "토큰을 받지 못했다(PC 에서 발급해 표준 입력으로 넘긴다)" >&2; return 2; }
 }
 env_args() { local n a=""; for n in $TOKEN_NAMES; do [ -n "${!n:-}" ] && a="$a -e $n"; done; echo "$a"; }
+MOCK_FILE=deploy/vm/node/compose.mock.yml
+compose_files() { sed -n 's/^COMPOSE_FILE=//p' .env | tail -1; }
+# node 가 지금 쓰는 모델(노드 /healthz 의 model_id 와 해시 앞 12자)과 .env 로 본 사연
+model_line() {
+  local id m
+  id=$($DC ps -q node 2>/dev/null | head -1)
+  [ -n "$id" ] || { echo "  모델: node 컨테이너가 없다(PC 에서 up)"; return 1; }
+  m=$(docker exec "$id" python3 -c "import json,urllib.request as u; d=json.load(u.urlopen('http://127.0.0.1:8083/healthz', timeout=60)); print(d.get('model_id','?'), d.get('model_hash','')[:12])" 2>/dev/null)
+  case "$m" in
+    gpt2*) echo "  모델: $m (GPT-2)" ;;
+    "") echo "  모델: 확인 못 함"; return 1 ;;
+    *) case ":$(compose_files):" in
+         *":$MOCK_FILE:"*) echo "  모델: $m (모의 모델로 바꿔 둠. GPT-2 로 되돌리기: model gpt2)" ;;
+         *":deploy/compose.gpt2.yml:"*) echo "  모델: $m (주의: GPT-2 가중치가 없어 모의 모델로 물러났다)" ;;
+         *) echo "  모델: $m (모의 모델)" ;;
+       esac ;;
+  esac
+}
 # 원자적으로 쓰기(같은 폴더 임시 파일 → 이름 바꾸기)
 put_file() {
   local dst="$1" mode="$2" tmp
@@ -67,16 +86,9 @@ case "$CMD" in
     done
     if [ "$CMD" = status ]; then
       r=$(role)
-      if [ "$r" = node ] && id=$($DC ps -q node 2>/dev/null | head -1) && [ -n "$id" ]; then
-        m=$(docker exec "$id" python3 -c "import json,urllib.request as u; d=json.load(u.urlopen('http://127.0.0.1:8083/healthz', timeout=5)); print(d.get('model_id','?'), d.get('model_hash','')[:12])" 2>/dev/null)
-        case "$m" in
-          gpt2*) echo "  모델: $m (GPT-2)" ;;
-          "") echo "  모델: 확인 못 함" ;;
-          *) if grep -q 'compose.gpt2.yml' .env; then echo "  모델: $m (주의: GPT-2 가중치가 없어 모의 모델로 물러났다)"; else echo "  모델: $m (모의 모델)"; fi ;;
-        esac
-      fi
+      if [ "$r" = node ] && [ -n "$($DC ps -q node 2>/dev/null | head -1)" ]; then model_line; fi
       if [ "$r" = gw ] && [ -f state/policy_live/policy_bundle.json ]; then
-        echo "  운영 중 정책: $(python3 -c "import json; b=json.load(open('state/policy_live/policy_bundle.json', encoding='utf-8')); print(b['policy_version'], '발행', b['issue'], 'transport', b['transport']['mode'])" 2>/dev/null)"
+        echo "  운영 중 정책: $(python3 -c "import json; b=json.load(open('state/policy_live/policy_bundle.json', encoding='utf-8')); m=[a['model_id'] for d in b.get('destinations', []) if d.get('dest_id') == 'ext-ai' for a in d.get('approved_models', [])]; print(b['policy_version'], '발행', b['issue'], 'transport', b['transport']['mode'], '승인 모델(ext-ai)', ','.join(m) or '-')" 2>/dev/null)"
       fi
       if [ "$r" = term ]; then
         if [ -S run/ui/termui.sock ]; then echo "  단말 화면 소켓: 있음(run/ui/termui.sock)"; elif grep -q compose.ui.yml .env; then echo "  단말 화면 소켓: 없음"; fi
@@ -144,10 +156,44 @@ for k, t in d.items():
     print(f"단말 화면 토큰({k}): 만료 {time.strftime('%H:%M', time.localtime(exp))}, 남은 {int((exp - time.time()) // 60)}분")
 PY
     echo "토큰 파일: run/ui/token.json (권한 $(stat -c '%a' run/ui/token.json), 그룹 $(stat -c '%G' run/ui/token.json))" ;;
+  model)
+    # 열쇠·이미지·가중치는 그대로 두고 .env 의 COMPOSE_FILE 에 compose.mock.yml 을 붙이거나 떼어 node 만 다시 띄운다.
+    # 정책(승인 모델)은 PC 가 서명해 gw 에 넣는다(n2sf.ps1 model). 이 VM 에서는 정책을 바꾸지 않는다
+    [ "$(role)" = node ] || { echo "모델은 node 에서만 바꾼다" >&2; exit 2; }
+    want="${1:-status}"
+    case "$want" in
+      status) model_line; exit $? ;;
+      gpt2|mock) ;;
+      *) echo "사용: model <status|gpt2|mock> [--check]" >&2; exit 2 ;;
+    esac
+    cur=$(compose_files)
+    case ":$cur:" in
+      *":deploy/compose.gpt2.yml:"*) ;;
+      *) echo "이 node 는 GPT-2 묶음이 아니다(설정 model 을 gpt2 로 둔 build 의 묶음에서만 바꾼다)" >&2; exit 3 ;;
+    esac
+    [ -f "$MOCK_FILE" ] || { echo "$MOCK_FILE 이 없다(이 판의 묶음으로 push 를 다시 한다)" >&2; exit 3; }
+    if [ "$want" = gpt2 ] && [ ! -f lab/models/hf/gpt2/model.safetensors ]; then
+      echo "GPT-2 가중치가 없다(lab/models/hf/gpt2). build 가 가중치를 받지 못한 묶음이다" >&2; exit 3
+    fi
+    if [ "${2:-}" = --check ]; then echo "node 모델을 $want 로 바꿀 수 있다"; exit 0; fi
+    new=$(printf '%s\n' "$cur" | tr ':' '\n' | grep -vxF "$MOCK_FILE" | paste -sd: -)
+    [ "$want" = mock ] && new="$new:$MOCK_FILE"
+    if [ "$new" != "$cur" ]; then
+      cp -p .env .env.before-model
+      sed "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$new|" .env.before-model > .env.tmp && mv -f .env.tmp .env
+      if ! $DC config --quiet; then mv -f .env.before-model .env; echo "compose 문법 오류. .env 를 되돌렸다" >&2; exit 1; fi
+      rm -f .env.before-model
+      echo "  COMPOSE_FILE=$new"
+    fi
+    echo "  node 를 다시 띄운다(모델 $want, 열쇠·이미지는 그대로)"
+    $DC up -d --wait --wait-timeout "${N2SF_UP_TIMEOUT:-300}" node 2>&1 | grep -vE '^\s*$' | sed 's/^/  /'
+    rc=${PIPESTATUS[0]}
+    model_line || rc=1
+    exit "$rc" ;;
   ui-check)
     [ -S run/ui/termui.sock ] || { echo "단말 화면 소켓이 없다(up 을 했는지, status 의 terminal_ui 를 본다)" >&2; exit 3; }
     [ -r run/ui/termui.sock ] && [ -w run/ui/termui.sock ] || { echo "SSH 사용자가 소켓을 열 수 없다(그룹 N2SF_UI_GID 확인)" >&2; exit 3; }
     echo "단말 화면 소켓: $L/run/ui/termui.sock ($(stat -c '%a %U:%G' run/ui/termui.sock))" ;;
   *)
-    sed -n '2,15p' "$0"; exit 2 ;;
+    sed -n '2,16p' "$0"; exit 2 ;;
 esac

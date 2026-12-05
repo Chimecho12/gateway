@@ -7,7 +7,8 @@ PC 에 파이썬을 따로 깔지 않도록 서비스 이미지 컨테이너에�
   build   --dist D --model gpt2|mock [--rev R]   provision → vm_state split → 묶음(D/vm-bundles/<역할>/)과 관리 PC 폴더(D/pc-state/)
   check   --dist D                              묶음 검사: sha256 목록, 역할마다 자기 열쇠만, 관리 PC 전용 열쇠 없음
   weights --dir lab/models/hf                   GPT-2·distilgpt2 가중치 해시 대조(JSON)
-  policy  --pc-state P [판 ...]                  정책 묶음 서명(기본 판 + 주어진 판) → P/policy_live/policy_bundle.json
+  policy  --pc-state P [--base gpt2|mock] [판 ...]  정책 묶음 서명(기본 판 + 주어진 판) → P/policy_live/policy_bundle.json
+                                                --base: 운영 중 node 모델에 맞춰 기본 판을 바꾼다(n2sf.ps1 model)
   token   --pc-state P --kinds user,experimenter --ttl N   토큰 JSON({"user": ...})을 표준 출력으로(PowerShell 이 받아 화면에 찍지 않고 넘긴다)
   token-env --pc-state P --ttl N                 회귀·한 요청용 사용자·실험자 토큰 'NAME=값' 두 줄(표준 출력, 화면에 찍지 않는다)
   admin-tokens --pc-state P --ttl N              관리자 A(작성자)·B(승인자) 토큰을 P/tokens/admin-{a,b}.txt 로(값은 출력하지 않음)
@@ -204,6 +205,14 @@ def make_pc_state(master: Path, pc: Path) -> None:
     (pc / "policy_live").mkdir(parents=True, exist_ok=True)
 
 
+def set_policy_base(pc: Path, model: str) -> None:
+    """운영 중 node 모델에 맞춘 기본 판. gpt2 면 GPT-2 해시를 승인 모델에 더하고, mock 이면 원래 승인 목록(모의 모델)만.
+    뒤의 정책 서명(경로 ②·회귀·reset)이 모두 이 기본 판 위에 선다. 승인 목록에 없는 모델은 어느 쪽이든 D-DRF 다."""
+    if model not in ("gpt2", "mock"):
+        raise ValueError(f"모르는 모델: {model}")
+    (pc / "policy_base.json").write_text(json.dumps({"variants": ["gpt2"] if model == "gpt2" else []}), encoding="utf-8", newline="\n")
+
+
 def sign_policy(pc: Path, variants: list[str]) -> dict:
     """기본 판(pc/policy_base.json, 예: gpt2) + 주어진 판을 관리 PC 의 정책 열쇠로 서명해 pc/policy_live 에 쓴다."""
     from lab.tools import policy as policy_tool
@@ -236,7 +245,7 @@ def build(dist: Path, model: str, rev: str = "", force: bool = False) -> int:
     models = ROOT / MODELS_DIR
     ws = weights_status(models)
     use_gpt2 = model == "gpt2" and ws["gpt2"]["ok"]
-    (pc / "policy_base.json").write_text(json.dumps({"variants": ["gpt2"] if model == "gpt2" else []}), encoding="utf-8", newline="\n")
+    set_policy_base(pc, model)
     policy_version = ""
     if model == "gpt2":
         # GPT-2 해시를 승인 모델에 더한 판을 기동 때부터 gw 의 운영 중 정책으로 둔다(가중치가 없어 모의 모델로 물러나도 모의 모델은 원래 승인돼 있다)
@@ -365,6 +374,7 @@ def main() -> None:
     s.add_argument("--dir", default=str(MODELS_DIR), type=Path)
     s = sub.add_parser("policy")
     s.add_argument("--pc-state", required=True, type=Path)
+    s.add_argument("--base", choices=["gpt2", "mock"], help="기본 판을 이 모델에 맞춰 바꾼 뒤 서명(n2sf.ps1 model)")
     s.add_argument("variants", nargs="*")
     s = sub.add_parser("token")
     s.add_argument("--pc-state", required=True, type=Path)
@@ -387,9 +397,12 @@ def main() -> None:
     elif a.cmd == "weights":
         print(json.dumps(weights_status(a.dir)))
     elif a.cmd == "policy":
+        if a.base:
+            set_policy_base(a.pc_state, a.base)
         b = sign_policy(a.pc_state, list(a.variants))
+        models = ",".join(m["model_id"] for d in b.get("destinations", []) if d.get("dest_id") == "ext-ai" for m in d.get("approved_models", []))
         print(f"서명: {b['policy_version']} 발행 번호 {b['issue']} (transport.mode={b['transport']['mode']}, "
-              f"ohttp_only={b['experiments']['ohttp_only']})")
+              f"ohttp_only={b['experiments']['ohttp_only']}, ext-ai 승인 모델 {models or '-'})")
     elif a.cmd == "token":
         kinds = [k.strip() for k in a.kinds.split(",") if k.strip()]
         bad = [k for k in kinds if k not in config.TOKEN_ENV]

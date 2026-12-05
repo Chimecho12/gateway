@@ -27,6 +27,11 @@ check term "docker-compose.yml:deploy/vm/term/compose.override.yml"
 check relay "docker-compose.yml:deploy/vm/relay/compose.override.yml"
 check node "docker-compose.yml:deploy/vm/node/compose.override.yml"
 check node+gpt2 "docker-compose.yml:deploy/vm/node/compose.override.yml:deploy/compose.gpt2.yml"
+# n2sf.ps1 model mock: GPT-2 묶음 그대로 모의 모델로(compose.mock.yml 을 맨 끝에)
+check node+gpt2+mock "docker-compose.yml:deploy/vm/node/compose.override.yml:deploy/compose.gpt2.yml:deploy/vm/node/compose.mock.yml"
+backend=$(compose "docker-compose.yml:deploy/vm/node/compose.override.yml:deploy/compose.gpt2.yml:deploy/vm/node/compose.mock.yml" config --format json 2>/dev/null |
+  "${PYTHON:-python3}" -c "import json,sys; s=json.load(sys.stdin)['services']['node']; print(s['image'], s['environment']['N2SF_MODEL_BACKEND'])" 2>/dev/null)
+[ "$backend" = "n2sf-node:local mock" ] && echo "node+gpt2+mock: 이미지 그대로, 모델 mock" || { echo "node+gpt2+mock 오류: $backend"; FAIL=1; }
 # 다중 VM 모의(scripts/multivm_sim.sh): VM 덮어쓰기 그대로 + macvlan 을 브리지로 바꾸는 모의 덮어쓰기
 for v in gw term relay node; do check "$v+sim" "docker-compose.yml:deploy/vm/$v/compose.override.yml:deploy/vm/sim/$v.yml"; done
 check sim-guard "deploy/vm/sim/guard.yml"

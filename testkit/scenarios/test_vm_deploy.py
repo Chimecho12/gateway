@@ -32,7 +32,7 @@ INSTALL = ROOT / "deploy" / "vm" / "common" / "install-bundle.sh"
 VMSH = ROOT / "deploy" / "vm" / "common" / "n2sf-vm.sh"
 REHEARSAL = ROOT / "deploy" / "vm" / "sim" / "rehearsal"
 SUBCOMMANDS = ("doctor", "vm-prepare", "build", "push", "up", "down", "status", "logs", "check", "regress", "token", "ui",
-               "attack", "send", "observe", "path2", "wait", "resume", "reset")
+               "attack", "send", "observe", "path2", "wait", "resume", "reset", "model", "clip", "open")
 VM_PORTS = {"gw": 2231, "term1": 2232, "term2": 2233, "relay": 2234, "node": 2235}
 
 
@@ -96,6 +96,98 @@ def test_pc_tool_help_lists_every_subcommand_and_reports_config_errors(tmp_path)
     assert r.returncode == 2 and "설정 파일 JSON 오류" in r.stdout
     r = _ps_run("-Config", str(REHEARSAL / "rehearsal.config.json"), "no-such-command")
     assert r.returncode != 0
+
+
+def _ps_env(*args: str, env: dict) -> subprocess.CompletedProcess:
+    return subprocess.run([_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PS1), *args], cwd=ROOT, env=env,
+                          capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=120)
+
+
+def test_pc_tool_reads_the_config_from_n2sf_config_when_none_is_given(tmp_path):
+    # 가이드는 명령어 파일 블록을 실제 VM·리허설 모의에서 그대로 쓰고, 모의에서는 창마다 $env:N2SF_CONFIG 만 바꾼다
+    env = {**os.environ, "N2SF_CONFIG": str(tmp_path / "from-env.json")}
+    r = _ps_env("status", env=env)
+    assert r.returncode == 2 and "설정 파일이 없다" in r.stdout and "from-env.json" in r.stdout
+    r = _ps_env("-Config", str(tmp_path / "given.json"), "status", env=env)  # -Config 가 먼저다
+    assert r.returncode == 2 and "given.json" in r.stdout and "from-env.json" not in r.stdout
+    r = _ps_env("model", "bogus", env={**os.environ, "N2SF_CONFIG": str(REHEARSAL / "rehearsal.config.json")})
+    assert r.returncode == 2 and "N2SF_CONFIG" in r.stdout and "종류 rehearsal" in r.stdout and "사용: model" in r.stdout
+    r = _ps_env("clip", "C", env={**os.environ, "N2SF_CONFIG": str(REHEARSAL / "rehearsal.config.json")})
+    assert r.returncode == 2 and "사용: clip" in r.stdout
+
+
+def test_pc_tool_open_builds_screen_addresses_from_the_config_without_a_browser_when_asked():
+    # 가이드 4장: 관리자 B 탭(위험·통제)과 관리 대시보드를 같은 명령으로 연다. 자동 점검은 N2SF_NO_BROWSER=1 로 브라우저를 띄우지 않는다
+    sim = {**os.environ, "N2SF_CONFIG": str(REHEARSAL / "rehearsal.config.json"), "N2SF_NO_BROWSER": "1"}
+    expect = {"term": "http://127.0.0.1:18090/", "live": "http://127.0.0.1:18087/ui/pathctl/#/live",
+              "risk": "http://127.0.0.1:18087/ui/pathctl/#/risk", "admin": "http://127.0.0.1:18087/ui/admin/#/verdicts"}
+    for page, url in expect.items():
+        r = _ps_env("open", page, env=sim)
+        assert r.returncode == 0 and f"주소: {url}" in r.stdout, (page, r.stdout + r.stderr)
+    r = _ps_env("open", "risk", "-NoBrowser", env={**os.environ, "N2SF_CONFIG": str(ROOT / "deploy" / "virtualbox" / "n2sf.config.json")})
+    assert r.returncode == 0 and "주소: http://192.168.60.10:8087/ui/pathctl/#/risk" in r.stdout
+    r = _ps_env("open", "flow", env=sim)
+    assert r.returncode == 2 and "사용: open <term|live|risk|admin>" in r.stdout
+    text = PS1.read_text(encoding="utf-8-sig")
+    assert 'if ($env:N2SF_NO_BROWSER -eq "1") { $NoBrowser = [switch]$true }' in text
+    ui = text[text.index("function Cmd-Ui"):text.index("function Cmd-Attack")]
+    assert "if (-not $NoBrowser) {" in ui  # ui 도 같은 스위치를 따른다
+
+
+def test_pc_tool_down_reports_each_vm_and_fails_when_one_does_not_stop():
+    text = PS1.read_text(encoding="utf-8-sig")
+    down = text[text.index("function Cmd-Down"):text.index("function Cmd-Status")]
+    assert '$rc = Invoke-Vm $vm "$VmSh down"' in down and "if ($fail -gt 0) { return 1 }" in down and "down 끝" in down
+
+
+# 시연 가이드와 명령어 파일(docs/live_demo) --------------------------------------------------------------------------
+
+LIVE_DEMO = ROOT / "docs" / "live_demo"
+
+
+def _command_blocks() -> dict[str, str]:
+    text = (LIVE_DEMO / "COMMANDS.txt").read_bytes()
+    assert text.startswith(b"\xef\xbb\xbf")  # 메모장·PowerShell 5.1 이 UTF-8 로 읽도록
+    body = text[3:].decode("utf-8")
+    assert "\r" not in body  # 저장소 규칙 LF(메모장은 LF 를 그대로 줄바꿈으로 보인다)
+    heads = list(re.finditer(r"^# \[(\d+-\d+)\] (.+)$", body, re.M))
+    blocks = {}
+    for i, m in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(body)
+        assert m.group(1) not in blocks, f"번호 겹침 {m.group(1)}"
+        blocks[m.group(1)] = body[m.start():end]
+    return blocks
+
+
+def test_command_file_blocks_are_numbered_located_and_free_of_secrets():
+    blocks = _command_blocks()
+    assert len(blocks) >= 40
+    for bid, b in blocks.items():
+        assert re.search(r"^# 실행 위치: \[(PC PowerShell|PC PowerShell\(관리자\)|VM 안)\]", b, re.M), bid
+        assert re.search(r"^# 바꿀 값: ", b, re.M), bid
+        if "n2sf.ps1" in b and "Set-Location" in b:  # 저장소 폴더를 쓰는 블록은 맨 위에 $REPO 를 둔다
+            assert '$REPO = "C:\\n2sf\\gateway_project"' in b, bid
+    whole = "\n".join(blocks.values())
+    assert not re.search(r"C:\\Users\\(?!<)", whole)  # 사용자 계정 경로 대신 $env:USERPROFILE
+    assert not re.search(r"eyJ[A-Za-z0-9_-]{10,}|BEGIN [A-Z ]*PRIVATE KEY|ssh-ed25519 AAAA", whole)
+    assert "Read-Host" not in whole and "-AsPlainText" not in whole  # 비밀번호를 파일·변수로 받지 않는다
+    # n2sf.ps1 하위 명령은 도구가 아는 것만
+    used = {m.group(1) for m in re.finditer(r"n2sf\.ps1 ([a-z0-9-]+)", whole)}
+    assert used <= set(SUBCOMMANDS) | {"help"}, used - set(SUBCOMMANDS)
+
+
+def test_guide_points_only_at_command_blocks_that_exist_and_covers_every_scene():
+    blocks = _command_blocks()
+    guide = (LIVE_DEMO / "GUIDE.md").read_text(encoding="utf-8")
+    refs = set(re.findall(r"명령어 파일 \[(\d+-\d+)\]", guide))
+    assert refs and refs <= set(blocks), refs - set(blocks)
+    assert set(blocks) <= refs, set(blocks) - refs  # 명령어 파일의 블록은 모두 가이드 어딘가에서 쓴다
+    for scene in ("L1", "L2", "L3", "L4", "L5", "L6"):
+        assert re.search(rf"^#+ .*{scene}\b", guide, re.M), scene
+    for img in re.findall(r"\]\((img/[^)]+)\)", guide):
+        assert (LIVE_DEMO / img).is_file(), img
+    assert not re.search(r"C:\\Users\\(?!<)", guide)
+    assert not re.search(r"eyJ[A-Za-z0-9_-]{10,}|BEGIN [A-Z ]*PRIVATE KEY", guide)
 
 
 def _keys(obj) -> set[str]:
@@ -308,6 +400,33 @@ def test_policy_signing_on_the_pc_raises_the_issue_and_switches_path2(dist, tmp_
     assert on["experiments"]["ohttp_only"] is True and off["experiments"]["ohttp_only"] is False
     live = json.loads((pc / "policy_live" / "policy_bundle.json").read_text(encoding="utf-8"))
     assert live["issue"] == off["issue"] and live["policy_version"] == off["policy_version"]
+
+
+def _approved(bundle: dict) -> list[str]:
+    return [m["model_id"] for d in bundle["destinations"] if d["dest_id"] == "ext-ai" for m in d["approved_models"]]
+
+
+def test_policy_base_follows_the_node_model_without_new_keys(dist, tmp_path):
+    # model gpt2|mock: 열쇠는 그대로(같은 pc-state), 기본 판만 바꿔 서명한다. 모의 모델은 어느 쪽에서도 승인돼 있고,
+    # 승인 목록 밖의 모델(R01 바꿔치기의 distilgpt2·mock-llm-2)은 어느 쪽에서도 승인되지 않는다(D-DRF 그대로)
+    pc = tmp_path / "pc"
+    shutil.copytree(dist / "pc-state", pc)
+    keys = {p.relative_to(pc): p.read_bytes() for p in pc.rglob("*") if p.is_file() and "policy_live" not in p.parts and p.name not in ("policy_base.json", "policy_issue.json")}
+    r = _tool("policy", "--pc-state", str(pc), "--base", "gpt2")
+    assert r.returncode == 0 and "ext-ai 승인 모델 mock-llm-1,gpt2" in r.stdout, r.stdout + r.stderr
+    gpt2 = json.loads((pc / "policy_live" / "policy_bundle.json").read_text(encoding="utf-8"))
+    assert _approved(gpt2) == ["mock-llm-1", "gpt2"] and gpt2["policy_version"].endswith("-gpt2")
+    path2 = vm_bundle.sign_policy(pc, ["ohttp_only"])  # 뒤의 서명(경로 ②·회귀·reset)도 바뀐 기본 판 위에 선다
+    assert _approved(path2) == ["mock-llm-1", "gpt2"] and path2["experiments"]["ohttp_only"] is True
+    r = _tool("policy", "--pc-state", str(pc), "--base", "mock")
+    assert r.returncode == 0 and "ext-ai 승인 모델 mock-llm-1)" in r.stdout
+    mock = json.loads((pc / "policy_live" / "policy_bundle.json").read_text(encoding="utf-8"))
+    assert _approved(mock) == ["mock-llm-1"] and not mock["policy_version"].endswith("-gpt2")
+    assert mock["issue"] > path2["issue"] > gpt2["issue"]  # gw 는 낮은 발행 번호를 받지 않는다
+    for b in (gpt2, path2, mock):
+        assert not {"distilgpt2", "mock-llm-2"} & set(_approved(b))
+    assert keys == {p.relative_to(pc): p.read_bytes() for p in pc.rglob("*") if p.is_file() and "policy_live" not in p.parts and p.name not in ("policy_base.json", "policy_issue.json")}
+    assert _tool("policy", "--pc-state", str(pc), "--base", "llama").returncode != 0
 
 
 def test_regress_plan_covers_the_22_rows_once_in_suite_order():
@@ -566,6 +685,62 @@ def test_vm_policy_put_is_gw_only_and_atomic(fakes):
     assert not incoming.exists() and not list((lab / "state" / "policy_live").glob(".put-*"))
 
 
+def _node_env(lab: Path, *extra: str) -> None:
+    files = ["docker-compose.yml", "deploy/vm/node/compose.override.yml", "deploy/compose.gpt2.yml", *extra]
+    (lab / ".env").write_text("# install-bundle.sh 가 썼다\nCOMPOSE_FILE=" + ":".join(files) + "\n", encoding="utf-8", newline="\n")
+    (lab / ".n2sf-bundle.json").write_text(json.dumps({"role": "node"}), encoding="utf-8")
+    (lab / "deploy" / "vm" / "node").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "deploy" / "vm" / "node" / "compose.mock.yml", lab / "deploy" / "vm" / "node" / "compose.mock.yml")
+
+
+def _compose_file(lab: Path) -> str:
+    return [x for x in (lab / ".env").read_text(encoding="utf-8").splitlines() if x.startswith("COMPOSE_FILE=")][-1]
+
+
+def test_vm_model_switch_only_toggles_the_mock_override_and_restarts_node(fakes):
+    env, log = fakes
+    lab = Path(env["N2SF_LAB_DIR"])
+    lab.mkdir(parents=True)
+    _node_env(lab, "deploy/vm/sim/rehearsal/node-threads.yml")
+    (lab / "lab" / "models" / "hf" / "gpt2").mkdir(parents=True)
+    (lab / "lab" / "models" / "hf" / "gpt2" / "model.safetensors").write_bytes(b"w")
+    before = _compose_file(lab)
+    r = _sh(VMSH, "model", "mock", "--check", env=env)
+    assert r.returncode == 0 and _compose_file(lab) == before and "compose" not in log.read_text(encoding="utf-8")
+    r = _sh(VMSH, "model", "mock", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _compose_file(lab) == before + ":deploy/vm/node/compose.mock.yml"  # 덮어쓰기 묶음·모의 전용 파일은 그대로, 맨 끝에만 붙인다
+    calls = log.read_text(encoding="utf-8")
+    assert "docker compose config --quiet" in calls and re.search(r"docker compose up -d --wait .* node$", calls, re.M)
+    assert "모의 모델로 바꿔 둠" in r.stdout
+    assert _sh(VMSH, "model", "mock", env=env).returncode == 0 and _compose_file(lab).count("compose.mock.yml") == 1  # 두 번 해도 하나
+    r = _sh(VMSH, "model", "gpt2", env=env)
+    assert r.returncode == 0 and _compose_file(lab) == before, r.stdout + r.stderr
+    assert not list(lab.glob(".env.*"))
+    (lab / "lab" / "models" / "hf" / "gpt2" / "model.safetensors").unlink()
+    r = _sh(VMSH, "model", "gpt2", env=env)
+    assert r.returncode == 3 and "가중치가 없다" in r.stderr
+    _node_env(lab)  # 모의 모델 묶음(compose.gpt2.yml 없음)
+    (lab / ".env").write_text("COMPOSE_FILE=docker-compose.yml:deploy/vm/node/compose.override.yml\n", encoding="utf-8")
+    r = _sh(VMSH, "model", "mock", env=env)
+    assert r.returncode == 3 and "GPT-2 묶음이 아니다" in r.stderr
+    (lab / ".n2sf-bundle.json").write_text(json.dumps({"role": "gw"}), encoding="utf-8")
+    assert _sh(VMSH, "model", "mock", env=env).returncode == 2
+
+
+def test_pc_model_switch_keeps_both_models_approved_in_between():
+    # gpt2 로는 정책(GPT-2 승인) 먼저 → node, mock 으로는 node 먼저 → 정책. 바뀌는 동안에도 돌고 있는 모델은 늘 승인돼 있다
+    text = PS1.read_text(encoding="utf-8-sig")
+    body = text[text.index("function Cmd-Model"):text.index("function Cmd-Clip")]
+    gpt2 = body[body.index('if ($what -eq "gpt2")'):body.index("} else {", body.index('if ($what -eq "gpt2")'))]
+    assert gpt2.index('Send-Policy @() "gpt2"') < gpt2.index('model gpt2"')
+    mock = body[body.index("} else {", body.index('if ($what -eq "gpt2")')):]
+    assert mock.index('model mock"') < mock.index('Send-Policy @() "mock"')
+    assert "--check" in body and "build" not in body.replace("build -Force 없이", "")  # 열쇠를 새로 만들지 않는다
+    clip = text[text.index("function Cmd-Clip"):text.index("# ---------------------------------------------------------------- 실행")]
+    assert "Write-Host $" not in clip and "Say (Get-Content" not in clip  # 토큰 값은 찍지 않는다
+
+
 # 리허설 실행기(scripts/vm_rehearsal.sh) -----------------------------------------------------------------------------
 
 
@@ -576,13 +751,17 @@ def test_rehearsal_script_drives_the_same_pc_tool_and_cleans_only_its_own():
     assert """trap 'finish_check "$?" vm_rehearsal' EXIT""" in text and "trap cleanup EXIT" not in text
     assert "docker.sock" not in text and "prune" not in text
     assert 'deploy/virtualbox/n2sf.ps1 -Config "$CFG"' in text
-    order = ["doctor", "build", "push", "up", "status", "check", "regress", "token", "attack R01", "send R01", "attack off",
-             "wait suspended", "send APV", "resume", "send OK", "observe relay", "down"]
+    order = ["doctor", "build", "push", "up", "status", "check", "regress", "model mock", "send OK", "model gpt2", "token", "attack R01",
+             "send R01", "attack off", "wait suspended", "send APV", "resume", "send OK", "observe relay", "down"]
     pos = []
     for step in order:
         m = re.search(r'^\s*pc "[^"]*" ' + re.escape(step) + r'(\s|$)', text[pos[-1] if pos else 0:], re.M)
         assert m, step
         pos.append((pos[-1] if pos else 0) + m.end())
+    # --hosts: 모의 호스트만 띄우고 남긴다(가이드 8장). PC 도구를 부르기 전에 끝난다
+    hosts = text.index('if [ "$HOSTS_ONLY" = 1 ]; then')
+    assert "--hosts) KEEP=1; HOSTS_ONLY=1" in text and hosts < text.index('pc "doctor" doctor')
+    assert "N2SF_CONFIG" in text[hosts:text.index("fi", hosts)]
 
 
 def test_rehearsal_down_removes_only_owned_volumes_and_is_idempotent(tmp_path):

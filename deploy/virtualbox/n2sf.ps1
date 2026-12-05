@@ -6,6 +6,7 @@ Windows PowerShell 5.1 에서 돈다(PowerShell 7 전용 문법을 쓰지 않는
 가 한다. 접속 정보는 설정 파일 하나(JSON)에서 읽는다(기본 deploy\virtualbox\n2sf.config.json).
 
 사용: powershell -ExecutionPolicy Bypass -File deploy\virtualbox\n2sf.ps1 <명령> [인자] [-Config <파일>]
+  (-Config 를 주지 않으면 환경 변수 N2SF_CONFIG, 그것도 없으면 deploy\virtualbox\n2sf.config.json)
   doctor            준비물 점검(무엇이 빠졌는지 알려 줌)
   vm-prepare        실제 VM 만: node 메모리 2048MB, gw 관리망(host-only) 어댑터, 다섯 VM 켜기(headless)
   build [-Force]    이미지·가중치·VM 별 묶음(dist\vm-bundles\<역할>\)과 관리 PC 폴더(dist\pc-state\)
@@ -24,6 +25,9 @@ Windows PowerShell 5.1 에서 돈다(PowerShell 7 전용 문법을 쓰지 않는
   wait <suspended|active> [목적지]   목적지 상태가 바뀔 때까지 기다림(최대 60초)
   resume [목적지]   자동 정지된 목적지를 관리자 A 요청 → 관리자 B 승인으로 재개(화면이 기본, 이것은 예비)
   reset             공격 끄기, 경로 ② 끄기, 정지 상태면 안내
+  model <status|test|gpt2|mock>   node 모델 보기, 정상 요청 3건 시간 재기, 열쇠를 바꾸지 않고 GPT-2 ↔ 모의 모델 바꾸기
+  clip <A|B|clear>  token 이 만든 관리자 A·B 토큰 파일을 클립보드에 하나씩(값은 찍지 않음), clear 는 비우기
+  open <term|live|risk|admin> [-NoBrowser]   시연 화면을 브라우저 새 탭으로(단말, 관제 실시간, 관제 위험·통제, 관리 대시보드)
 토큰·열쇠·비밀번호 값은 화면·기록에 찍지 않는다.
 #>
 param(
@@ -41,6 +45,7 @@ param(
 
 $ErrorActionPreference = "Continue"
 Set-StrictMode -Version 1
+if ($env:N2SF_NO_BROWSER -eq "1") { $NoBrowser = [switch]$true }  # 자동 점검(가이드 따라 하기 기록)에서 브라우저를 띄우지 않는다
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 try { [Console]::OutputEncoding = $Utf8 } catch { }
 $OutputEncoding = $Utf8
@@ -97,6 +102,8 @@ function Find-Exe([string]$name) {
 }
 
 if ($Command -ne "help") {
+  $FromEnv = $false
+  if (-not $Config -and $env:N2SF_CONFIG) { $Config = $env:N2SF_CONFIG; $FromEnv = $true }
   if (-not $Config) { $Config = Join-Path $PSScriptRoot "n2sf.config.json" }
   elseif (-not [IO.Path]::IsPathRooted($Config)) {
     if (Test-Path -LiteralPath $Config) { $Config = (Resolve-Path -LiteralPath $Config).Path } else { $Config = Join-Path $Root $Config }
@@ -119,6 +126,7 @@ if ($Command -ne "help") {
   $TokenHours = [int](Get-Opt $Cfg "token_hours" 3)
   $Ssh = Find-Exe "ssh"
   $Scp = Find-Exe "scp"
+  if ($FromEnv) { Write-Host "(설정: 환경 변수 N2SF_CONFIG → $([IO.Path]::GetFileName($Config)), 종류 $Kind)" -ForegroundColor DarkGray }
 }
 
 # ---------------------------------------------------------------- 외부 명령
@@ -259,10 +267,13 @@ function Test-Port([int]$port) {
 }
 
 # ---------------------------------------------------------------- 정책·훅 조작
-function Send-Policy([string[]]$variants) {
+function Send-Policy([string[]]$variants, [string]$base = "") {
   # 관리 PC 에서 서명(정책 서명 열쇠는 PC 에만) → 서명된 공개 묶음만 gw 의 운영 중 정책 폴더로
+  # $base: gpt2|mock 이면 기본 판(승인 모델)을 그 모델에 맞춘 뒤 서명한다(model). 비우면 지금 기본 판 그대로
   Need-PcState
-  $rc = Invoke-Tool (@("lab.tools.vm_bundle", "policy", "--pc-state", (To-Posix $PcState)) + $variants)
+  $a = @("lab.tools.vm_bundle", "policy", "--pc-state", (To-Posix $PcState))
+  if ($base) { $a += @("--base", $base) }
+  $rc = Invoke-Tool ($a + $variants)
   if ($rc -ne 0) { return $rc }
   $file = Join-Path $PcState "policy_live\policy_bundle.json"
   $rc = Copy-ToVm "gw" @($file) "n2sf-policy-incoming.json"
@@ -545,7 +556,14 @@ function Cmd-Up {
 
 function Cmd-Down {
   $order = @($VmOrder); [array]::Reverse($order)
-  foreach ($vm in $order) { Step "$vm 끄기"; Invoke-Vm $vm "$VmSh down" | Out-Null }
+  $fail = 0
+  foreach ($vm in $order) {
+    Step "$vm 끄기"
+    $rc = Invoke-Vm $vm "$VmSh down"
+    if ($rc -ne 0) { Bad "$vm 서비스를 끄지 못했다(종료 코드 $rc. VM 이 꺼져 있거나 SSH 가 안 되면 그대로 두어도 된다)"; $fail++ } else { Ok "$vm 서비스 꺼짐" }
+  }
+  if ($fail -gt 0) { return 1 }
+  Say "down 끝: 다섯 VM 의 서비스를 껐다(VM 은 켜져 있다). 다시 켜기: up"
   return 0
 }
 
@@ -857,6 +875,92 @@ function Cmd-Reset {
   return 0
 }
 
+function Show-ModelState {
+  Invoke-Vm "node" "$VmSh model status" | Out-Null
+  $line = @(Get-VmOutput "gw" "$VmSh status") | Where-Object { $_ -match '운영 중 정책' } | Select-Object -First 1
+  if ($line) { Say "  gw $($line.Trim())" } else { Warn "gw 의 운영 중 정책을 읽지 못했다" }
+}
+
+function Cmd-Model {
+  # node 모델 보기·시간 재기·바꾸기. 바꾸기는 열쇠·이미지를 그대로 두고(build -Force 없이) 정책 기본 판과 node 의 .env 만 바꾼다.
+  # 순서는 언제나 '둘 다 승인된 상태'를 거친다: gpt2 로는 정책 먼저(GPT-2 해시 승인) → node, mock 으로는 node 먼저 → 정책.
+  # 판정 의미는 같다. 승인 목록에 없는 모델(R01 바꿔치기)은 어느 쪽이든 D-DRF 다
+  $what = "status"; if ($Rest.Count -gt 0) { $what = $Rest[0].ToLower() }
+  if (@("status", "test", "gpt2", "mock") -notcontains $what) { Die "사용: model <status|test|gpt2|mock>" 2 }
+  if ($what -eq "status") { Show-ModelState; return 0 }
+  if ($what -eq "test") {
+    # 단말 → 게이트웨이 → 릴레이 → 노드 → 반입 검증까지 정상 요청 3건(send OK 와 같은 길). PC 에서 잰 시간이라 SSH·컨테이너 실행 1~2초가 더해진다
+    Need-Docker; Need-PcState
+    Show-ModelState
+    $tok = @(Get-ToolOutput @("lab.tools.vm_bundle", "token-env", "--pc-state", (To-Posix $PcState), "--ttl", "600"))
+    if ($script:LastRc -ne 0 -or $tok.Count -lt 2) { Die "토큰 발급 실패" 3 }
+    $times = @(); $bad = 0
+    for ($i = 1; $i -le 3; $i++) {
+      $t0 = Get-Date
+      $out = @(Get-VmOutput "term1" "$VmSh attack-send OK" $tok)
+      $rc = $script:LastRc
+      $sec = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+      $times += $sec
+      $res = ($out | Where-Object { $_ -match '^OK\s' } | Select-Object -First 1)
+      if ($rc -eq 0) { Say "  정상 요청 ${i}: PASS  ${sec}초" } else { $bad++; Say "  정상 요청 ${i}: 기대와 다름  ${sec}초  $res" }
+    }
+    $tok = $null
+    $max = ($times | Measure-Object -Maximum).Maximum
+    Say "가장 느린 응답: ${max}초 (단말 시간 제한 20초. 기준: 10초 미만이면 그대로 시연)"
+    if ($bad -gt 0) { Bad "정상 요청 $bad 건이 PASS 가 아니었다(시간 초과일 수 있다). model mock 으로 바꾸고 다시 model test"; return 1 }
+    if ($max -ge 10) { Warn "10초 이상 걸렸다. 발표 중 시간 초과 위험: model mock 으로 바꾼다(되돌리기 model gpt2)"; return 1 }
+    Ok "10초 미만: 지금 모델로 시연해도 된다"
+    return 0
+  }
+  Need-Docker; Need-PcState
+  $rc = Invoke-Vm "node" "$VmSh model $what --check"
+  if ($rc -ne 0) { Die "node 모델을 $what 로 바꿀 수 없다(위 안내)" 3 }
+  if ($what -eq "gpt2") {
+    Step "1/2 정책: GPT-2 해시를 승인 모델에 더해 PC 에서 서명 → gw"
+    $rc = Send-Policy @() "gpt2"; if ($rc -ne 0) { Die "정책을 보내지 못했다(node 는 그대로다)" }
+    Step "2/2 node 를 GPT-2 로 다시 띄운다(1~2분)"
+    $rc = Invoke-Vm "node" "$VmSh model gpt2"
+  } else {
+    Step "1/2 node 를 모의 모델로 다시 띄운다(모의 모델은 원래 승인 목록에 있다)"
+    $rc = Invoke-Vm "node" "$VmSh model mock"
+    if ($rc -ne 0) { Die "node 를 바꾸지 못했다(logs node 로 본다)" }
+    Step "2/2 정책: 승인 모델을 원래 목록(모의 모델)으로 PC 에서 서명 → gw"
+    $rc = Send-Policy @() "mock"
+  }
+  if ($rc -ne 0) { Die "모델 바꾸기 실패(model status 로 지금 상태를 본다)" }
+  Step "확인"
+  Show-ModelState
+  Say "열쇠·이미지는 그대로다. 단말 화면 결과의 '모델 응답 · <모델>' 도 바뀐다. 되돌리기: model $(if ($what -eq 'gpt2') { 'mock' } else { 'gpt2' })"
+  return 0
+}
+
+function Cmd-Open {
+  # 시연 화면을 기본 브라우저의 새 탭으로 연다(주소는 설정의 control_url·ui_port 에서. 실제 VM 과 리허설 모의가 같은 명령)
+  $pages = [ordered]@{ "term" = "http://127.0.0.1:$UiPort/"; "live" = "$ControlUrl/ui/pathctl/#/live"; "risk" = "$ControlUrl/ui/pathctl/#/risk";
+                       "admin" = "$ControlUrl/ui/admin/#/verdicts" }
+  if ($Rest.Count -lt 1 -or -not $pages.Contains($Rest[0].ToLower())) { Die "사용: open <$(@($pages.Keys) -join '|')>" 2 }
+  $u = $pages[$Rest[0].ToLower()]
+  if ($NoBrowser) { Say "주소: $u"; return 0 }
+  Start-Process $u
+  Say "브라우저에서 열었다: $u"
+  return 0
+}
+
+function Cmd-Clip {
+  # token 이 쓴 관리자 토큰 파일을 클립보드에 넣는다(값은 화면·기록에 찍지 않는다). 브라우저 창마다 하나씩 붙여 넣고 끝나면 clear
+  if ($Rest.Count -lt 1 -or @("a", "b", "clear") -notcontains $Rest[0].ToLower()) { Die "사용: clip <A|B|clear>" 2 }
+  $x = $Rest[0].ToUpper()
+  Add-Type -AssemblyName System.Windows.Forms
+  if ($x -eq "CLEAR") { [System.Windows.Forms.Clipboard]::Clear(); Ok "클립보드를 비웠다"; return 0 }
+  $f = Join-Path $PcState "tokens\admin-$($x.ToLower()).txt"
+  if (-not (Test-Path -LiteralPath $f)) { Die "관리자 토큰 파일이 없다: $f (token 을 먼저 한다)" 3 }
+  [System.Windows.Forms.Clipboard]::SetText((Get-Content -LiteralPath $f -Raw).Trim())
+  $role = "재개 요청을 쓰는 사람"; if ($x -eq "B") { $role = "승인하는 사람(A 와 다른 계정)" }
+  Ok "관리자 $x 토큰($role)을 클립보드에 넣었다(값은 찍지 않는다)"
+  Say "  관리자 $x 창의 '액세스 토큰(Bearer)' 칸을 누르고 Ctrl+V → [들어가기]. 다 넣었으면: clip clear"
+  return 0
+}
+
 # ---------------------------------------------------------------- 실행
 $code = 0
 switch ($Command.ToLower()) {
@@ -880,6 +984,9 @@ switch ($Command.ToLower()) {
   "resume" { $code = Cmd-Resume }
   "wait" { $code = Cmd-Wait }
   "reset" { $code = Cmd-Reset }
+  "model" { $code = Cmd-Model }
+  "clip" { $code = Cmd-Clip }
+  "open" { $code = Cmd-Open }
   default { Write-Host "모르는 명령: $Command"; Cmd-Help | Out-Null; $code = 2 }
 }
 exit ([int]($code | Select-Object -Last 1))

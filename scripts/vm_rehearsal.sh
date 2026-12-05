@@ -4,7 +4,10 @@
 #   모의 호스트 이미지 → 5대 기동(옛 실습 자리표시 포함) → doctor → build → push → up → check → regress(22 일치) → token
 #   → [단말 화면 L1·L2: termui 가 커밋돼 있을 때만] → attack R01 → send R01(D-DRF) → wait suspended → send APV(B-APV)
 #   → resume(관리자 A 요청 → 관리자 B 승인) → send OK(PASS) → observe relay(암호문만) → attack off → down → 정리
+#   (중간에 model mock → send OK → model gpt2 로 열쇠를 바꾸지 않는 모델 바꾸기를 한 번 오간다. GPT-2 로 돌 때만)
 # 사용: bash scripts/vm_rehearsal.sh [--keep]   (--keep: 끝나도 모의 호스트·서비스를 남긴다. 정리는 --down)
+#       bash scripts/vm_rehearsal.sh --hosts   (모의 호스트 5대만 '옛 실습이 깔린 VM' 상태로 띄우고 남긴다. 가이드
+#                                              docs/live_demo/GUIDE.md 8장: 그 뒤 PC 도구는 사람이 3~6장 순서로 부른다)
 # 중단된 검증 정리: bash scripts/vm_rehearsal.sh --down (이 검증이 만든 자원만 소유 표식으로 지운다. 없으면 종료 0)
 # 127.0.0.1 의 2231~2235(모의 SSH), 18087(모의 관리망 중계), 18090(단말 화면 전달)만 쓴다. 호스트 Docker 소켓은 넘기지 않는다.
 # multivm_sim 과 같은 대역(10.10.1.0/24 등)을 쓰므로 동시에 돌리지 않는다. 모의 호스트 이미지 n2sf-rh-host:local 은 캐시로 남긴다.
@@ -28,6 +31,16 @@ T0=$(date +%s)
 step() { local name="$1" rc="$2"; if [ "$rc" -eq 0 ]; then echo "[통과] $name ($(elapsed))"; else echo "[실패] $name ($(elapsed))"; FAIL=$((FAIL+1)); fi; }
 elapsed() { echo "$(( $(date +%s) - T0 ))s"; }
 source scripts/check_cleanup.sh
+# 이 실행기는 실행 소유 표식(hex 32자)을 만들 때만 파이썬을 쓴다. 파이썬이 없는 PC(가이드 8장, Git Bash 만 있음)에서는
+# 같은 형식을 /dev/urandom 으로 만든다(Windows 의 python3 은 스토어 안내만 하고 실패할 수 있다)
+if ! "$PY" -c 'pass' >/dev/null 2>&1; then
+  check_owner_init() {
+    N2SF_CHECK_OWNER=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || return 1
+    [[ "$N2SF_CHECK_OWNER" =~ ^[0-9a-f]{32}$ ]] || return 1
+    export N2SF_CHECK_OWNER
+    printf '%s\n' "$N2SF_CHECK_OWNER" > "$WORK/owner"
+  }
+fi
 CONTAINER_FILTER='name=^/n2sf-rh-'
 NETWORK_FILTER='name=^n2sf-rh-'
 VOLUME_FILTER='name=n2sf-rh-'
@@ -62,7 +75,13 @@ if [ "${1:-}" = "--down" ]; then
   cleanup
   exit $?
 fi
-[ "${1:-}" = "--keep" ] && KEEP=1
+HOSTS_ONLY=0
+case "${1:-}" in
+  --keep) KEEP=1 ;;
+  --hosts) KEEP=1; HOSTS_ONLY=1 ;;
+  "") ;;
+  *) echo "사용: bash scripts/vm_rehearsal.sh [--keep|--hosts|--down]" >&2; exit 2 ;;
+esac
 
 echo "=== vm_rehearsal 시작 $(date -u +%Y-%m-%dT%H:%M:%SZ) (모의: VirtualBox VM 대신 특권 컨테이너 5개, PC 도구는 실제와 같음)"
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo "[실패] Docker 엔진에 닿지 않는다"; echo "=== vm_rehearsal 결과 fail=1"; exit 1; }
@@ -121,6 +140,13 @@ host gw nft list table inet n2sf_guard >/dev/null 2>&1 && host term1 nft list ta
   ! host relay nft list table inet n2sf_guard >/dev/null 2>&1
 step "n2sf_guard(deploy/vm/common/guard.nft)가 gw·term 에만 적용됨" $?
 [ "$(host gw sysctl -n net.ipv4.ip_forward)" = 0 ]; step "gw 호스트 IP 포워딩 꺼짐" $?
+if [ "$HOSTS_ONLY" = 1 ]; then
+  echo "  --hosts: 모의 호스트 5대를 '옛 실습이 깔린 VM' 상태로 남긴다(SSH 127.0.0.1:2231~2235, 관리망 127.0.0.1:18087)."
+  echo "  다음(PowerShell): \$env:N2SF_CONFIG = \"deploy\\vm\\sim\\rehearsal\\rehearsal.config.json\" 뒤 가이드 3장부터."
+  echo "  끝나면: bash scripts/vm_rehearsal.sh --down"
+  [ "$FAIL" -eq 0 ]
+  exit
+fi
 
 # 3) PC 도구(실제 VM 과 같은 명령)
 pc "doctor" doctor
@@ -137,10 +163,22 @@ host gw sh -c '! mountpoint -q /home/n2sflab/n2sf-lab.old-*/secure/s_plain' || b
 step "옛 실습 → 새 배포 전환(옛 서비스 내림, gw 옛 저장소 닫힘, 옛 폴더 보관, 관리 PC 열쇠 없음)" $bad
 pc "up(gw → relay → node → term1 → term2)" up
 pc "status" status
-if last_has "모델: gpt2"; then echo "    node 모델: GPT-2"; else echo "    node 모델: GPT-2 가 아님(가중치 없음 → 모의 모델로 물러남. status 에 표시)"; fi
+GPT2=0
+if last_has "모델: gpt2"; then GPT2=1; echo "    node 모델: GPT-2"; else echo "    node 모델: GPT-2 가 아님(가중치 없음 → 모의 모델로 물러남. status 에 표시)"; fi
 pc "check(건강·관리망·term1→core·격리)" check
 pc "regress(모의 위 22건)" regress
 last_has "합계: 22 일치, 0 불일치"; step "regress 합계: 22 일치, 0 불일치" $?
+if [ "$GPT2" = 1 ]; then
+  # 열쇠를 바꾸지 않는 모델 바꾸기(model): 모의 모델로 갔다가 GPT-2 로 되돌린다. 응답 시간 재기(model test)는 참고로만 보인다
+  ps1 model test 2>&1 | tr -d '\r' | sed 's/^/    /'; echo "    (model test 는 참고: 모의는 실제 VM 과 속도가 다르다)"
+  pc "model mock(열쇠 그대로, node 만 모의 모델로)" model mock
+  last_has "모의 모델로 바꿔 둠" && last_has "승인 모델(ext-ai) mock-llm-1$"; step "node 모의 모델, gw 승인 모델 = 원래 목록" $?
+  pc "send OK → PASS(모의 모델)" send OK
+  pc "model gpt2(되돌리기)" model gpt2
+  last_has "(GPT-2)" && last_has "승인 모델(ext-ai) mock-llm-1,gpt2"; step "node GPT-2, gw 승인 모델에 GPT-2" $?
+else
+  echo "[건너뜀] model mock ↔ gpt2: node 가 GPT-2 로 돌지 않는다"
+fi
 pc "token(단말 화면 토큰 → term1, 관리자 A·B 토큰 → 관리 PC 파일)" token
 
 # 4) 단말 화면(L1·L2): live-a 의 termui 가 커밋돼 있을 때만(아니면 건너뛰고 live-c 가 확인)
