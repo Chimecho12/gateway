@@ -12,6 +12,9 @@ import { fmtTime, shortRef } from "../../../shared/format";
 import { navigate } from "../../../shared/router";
 import type { VerdictList, VerdictRecord } from "../../../shared/types/api";
 import { useApi } from "../../../shared/useApi";
+import { useNewKeys } from "../../../shared/useNewKeys";
+
+const rowKeyOf = (r: VerdictRecord): string => r.request_ref ?? `${r.ts}`;
 
 export interface VerdictFilter {
   action: string;
@@ -58,7 +61,9 @@ const COLUMNS: Column<VerdictRecord>[] = [
 export function VerdictsPage() {
   const [filter, setFilter] = useState<VerdictFilter>({ action: "", code: "", dest_id: "", path_mode: "", limit: "50" });
   const path = useMemo(() => verdictQuery(filter), [filter]);
-  const state = useApi<VerdictList>(path, 10000);
+  const state = useApi<VerdictList>(path, 3000);
+  const keys = useMemo(() => (state.data ? state.data.records.map(rowKeyOf) : null), [state.data]);
+  const fresh = useNewKeys(keys, 6000, path);
   const set = (k: keyof VerdictFilter) => (e: { target: { value: string } }) => setFilter((f) => ({ ...f, [k]: e.target.value }));
   const codes = DICTIONARY.codes.filter((c) => c.code !== "PASS").map((c) => c.code);
   return (
@@ -124,7 +129,8 @@ export function VerdictsPage() {
             <DataTable
               columns={COLUMNS}
               rows={data.records}
-              rowKey={(r) => r.request_ref ?? `${r.ts}`}
+              rowKey={rowKeyOf}
+              rowClassName={(r) => (fresh.has(rowKeyOf(r)) ? "row-new row-new-small" : undefined)}
               rowLabel={(r) => `요청 ${shortRef(r.request_ref)} 상세 보기`}
               onRowClick={(r) => {
                 if (r.request_ref) navigate("verdicts", r.request_ref);

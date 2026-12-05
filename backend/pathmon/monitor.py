@@ -11,6 +11,7 @@ PC01 묶음(R2-L6): 사용자 참조값(actor_ref, 기관 HMAC 하위 키)이 �
 """
 from __future__ import annotations
 
+import secrets
 import threading
 import time
 from collections import Counter, OrderedDict, deque
@@ -62,6 +63,8 @@ RULES = (
     RuleDef("PC09", "크기 분석", "크기 분포가 구간 없이 드러남", "패딩 권고", "P2", False),
 )
 CLOSING_ACTIONS = ("block", "suspend_destination", "stop_all_sending")
+LIVE_WINDOW = 60.0  # 실시간 관제의 '최근 1분' 창(초)
+LIVE_LIMIT = 20  # 실시간 관제가 한 번에 주는 요청 수 상한(기본)
 PC01_WINDOW = 60.0  # 사용자 참조값별 PC01 묶음 창(초)
 PC01_GROUPS = 4096  # 묶음 표의 상한(오래된 것부터 지운다)
 OPENING_ACTIONS = ("resume_destination", "switch_relay", "update_pin")
@@ -189,8 +192,11 @@ class PathAggregator:
         self.max_requests = max_requests
         self.ohttp = Counter()
         self.last_key: dict = {}
+        self.seq = 0  # 받은 이벤트 순번(증분 조회용, 재시작하면 0 부터. 그때는 epoch 가 바뀐다)
+        self.req_seq: dict[str, int] = {}  # 요청 참조값 -> 그 요청의 마지막 이벤트 순번
 
     def add(self, event: dict) -> None:
+        self.seq += 1
         for seg in segments_of(event):
             self.segments[seg].add(event)
         if event["source"] == "egress" and event.get("relay_id"):
@@ -202,8 +208,10 @@ class PathAggregator:
             steps = self.requests.setdefault(ref, [])
             steps.append(event)
             self.requests.move_to_end(ref)
+            self.req_seq[ref] = self.seq
             while len(self.requests) > self.max_requests:
-                self.requests.popitem(last=False)
+                old, _ = self.requests.popitem(last=False)
+                self.req_seq.pop(old, None)
         if event["source"] == "egress" and event.get("transport") in OHTTP_TRANSPORTS:
             if event["resp_kind"] != "none":
                 self.ohttp[MEDIA_REQUEST] += 1
@@ -213,6 +221,16 @@ class PathAggregator:
                 self.ohttp["unencapsulated"] += 1
             if event.get("key_config_sha256"):
                 self.last_key = {"key_id": event.get("key_id"), "key_config_sha256": event["key_config_sha256"], "ts": event["ts"]}
+
+    def summary(self, request_ref: str) -> dict | None:
+        """요청 한 건의 요약(목록·실시간 공용): 마지막 단계, 판정(차단이 하나라도 있으면 차단), 코드, 경로, 목적지."""
+        evs = self.requests.get(request_ref)
+        if not evs:
+            return None
+        last = max(enumerate(evs), key=lambda p: (p[1]["ts"], p[0]))[1]  # 같은 시각이면 늦게 들어온 것
+        verdict = "block" if any(e["verdict"] == "block" for e in evs) else last["verdict"]
+        return {"request_ref": request_ref, "last_stage": last["stage"], "verdict": verdict, "codes": sorted({c for e in evs for c in e["codes"]}),
+                "dest_id": last.get("dest_id"), "transport": last.get("transport"), "policy_version": last.get("policy_version"), "ts": last["ts"]}
 
     def trace(self, request_ref: str) -> list[dict] | None:
         events = self.requests.get(request_ref)
@@ -371,6 +389,8 @@ class Pathmon:
         self.rules = RiskRuleEngine(policy, status_path, ring, clock, mark=mark)
         self.policy = policy
         self.key_config = key_config or {}
+        self.clock = clock
+        self.epoch = secrets.token_hex(4)  # 이 프로세스의 순번 계열. 다르면 화면이 처음부터 다시 읽는다
         self._lock = threading.Lock()
 
     def ingest(self, event: object) -> bool:
@@ -415,3 +435,48 @@ class Pathmon:
 
     def stats(self) -> dict:
         return {"accepted": self.collector.accepted, "rejected": self.collector.rejected, "requests": len(self.aggregator.requests)}
+
+    def live(self, since: int | None = None, epoch: str | None = None, limit: int = LIVE_LIMIT) -> dict:
+        """실시간 관제(증분 조회). since 는 앞서 받은 seq, epoch 는 앞서 받은 epoch 다. 둘이 맞으면 그 뒤에 바뀐 요청만,
+        아니면(처음·pathmon 재시작·잘못된 값) 최근 요청을 처음부터 주고 reset=true 를 붙인다.
+        요청마다 단계별 결과(원문 없음)를 싣고, 최근 1분 요청·차단·보류 수와 목적지 상태(정지 사유 코드 포함)를 함께 준다."""
+        limit = max(1, min(limit, 100))
+        with self._lock:
+            agg = self.aggregator
+            reset = since is None or epoch != self.epoch or since < 0 or since > agg.seq
+            floor = 0 if reset else since
+            changed = sorted(((s, ref) for ref, s in agg.req_seq.items() if s > floor), reverse=True)[:limit]
+            rows = []
+            for seq, ref in changed:
+                row = agg.summary(ref)
+                if row is None:
+                    continue
+                row.update(seq=seq, first_ts=min(e["ts"] for e in agg.requests[ref]), ohttp=row["transport"] in OHTTP_TRANSPORTS,
+                           steps=agg.trace(ref) or [])
+                rows.append(row)
+            now = self.clock()
+            minute = Counter()
+            for ref, evs in agg.requests.items():
+                if now - min(e["ts"] for e in evs) <= LIVE_WINDOW:
+                    s = agg.summary(ref)
+                    minute["requests"] += 1
+                    if s is not None and s["verdict"] in ("block", "hold", "error"):
+                        minute[s["verdict"]] += 1
+            seq = agg.seq
+        applied: dict[str, dict] = {}
+        status = self.rules.dest_status(applied=applied)
+        bundle = self.policy()
+        dests = []
+        for dest_id in sorted(status):
+            entry = applied.get(dest_id) or {}
+            suspended = status[dest_id] == "suspended"
+            by = str(entry.get("by") or "")
+            dests.append({"dest_id": dest_id, "status": status[dest_id],
+                          "reason_code": entry.get("reason_code") if suspended else None,
+                          "by": ("auto" if by.startswith(("core:", "pathmon:")) else "admin" if by else None) if suspended else None,
+                          "at": entry.get("at") if suspended else None})
+        return {"epoch": self.epoch, "seq": seq, "reset": reset, "now": round(now, 3), "policy_version": bundle.policy_version,
+                "transport_mode": bundle.transport.get("mode"), "requests": rows,
+                "minute": {"window_s": int(LIVE_WINDOW), "requests": minute["requests"], "block": minute["block"], "hold": minute["hold"],
+                           "error": minute["error"]},
+                "destinations": dests}

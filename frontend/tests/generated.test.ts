@@ -33,7 +33,7 @@ describe("생성물", () => {
 
 describe("주장 수위", () => {
   it("화면 소스에 근거를 넘는 표현이 없다", () => {
-    const files = ["shared", "admin", "pathctl"].flatMap((d) => walk(join(FRONTEND, d))).filter((p) => !p.endsWith("claims.ts"));
+    const files = ["shared", "admin", "pathctl", "termui"].flatMap((d) => walk(join(FRONTEND, d))).filter((p) => !p.endsWith("claims.ts"));
     expect(files.length).toBeGreaterThan(20);
     const hits = files.flatMap((p) => overclaims(readFileSync(p, "utf-8")).map((w) => `${p}: ${w}`));
     expect(hits).toEqual([]);

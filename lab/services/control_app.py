@@ -16,7 +16,8 @@ control 전용 위임 열쇠(keys/delegation_signing.json, CTL-DELEG-01)로 짧�
   POST /v1/approvals/{proposal_id}/approve     승인(작성자와 다른 관리자, 재개 전용 열쇠로 서명)
   POST /v1/approvals/{proposal_id}/reject      거절
   GET  /v1/verdicts, /v1/verdicts/{ref}        core 판정 기록 중계(읽기 전용)
-  GET  /v1/pathmon/{flow|requests|ohttp|rules|actions|alerts|delivery}, /v1/pathmon/requests/{ref}  pathmon 읽기 중계
+  GET  /v1/pathmon/{flow|requests|ohttp|rules|actions|alerts|delivery|live}, /v1/pathmon/requests/{ref}  pathmon 읽기 중계
+                                               (live 는 since·epoch·limit 증분 조회. 읽기 중계는 ETag·304, backend.common.conditional)
   POST /v1/observations                        호스트 수집기가 시험 관측 기록을 올림
   GET  /v1/observations                        시험 관측(배너 포함)
   GET  /v1/experiments                         관측 시나리오·축소 실험 결과(docs/observation/*.json, 배너 포함, 읽기 전용)
@@ -32,10 +33,11 @@ from pathlib import Path
 
 import httpx
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from backend.common import delegation
 from backend.common import http as safe_http
+from backend.common.conditional import conditional_json
 from backend.common.observation import BANNER
 from backend.common.oidc import ADMIN_ROLE, AuthError, TokenVerifier
 from backend.common.policy import load_bundle
@@ -184,19 +186,23 @@ async def reject(proposal_id: int, request: Request):
         return _err(exc)
 
 
-async def _get(base: str, path: str, params: dict | None = None, *, headers: dict | None = None) -> JSONResponse:
+async def _get(base: str, path: str, params: dict | None = None, *, headers: dict | None = None, request: Request | None = None) -> Response:
+    """읽기 중계. request 를 주면 화면의 If-None-Match 와 맞대어 같으면 304(본문 없음)로 끝낸다(중계 대상에는 넘기지 않는다)."""
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             r = await safe_http.arequest(client, "GET", f"{base.rstrip('/')}{path}", params=params, headers=headers)
-        return JSONResponse(r.json(), status_code=r.status_code)
+        data = r.json()
     except (httpx.HTTPError, ValueError, safe_http.UnsafeResponse):
         return JSONResponse({"error": "upstream_unavailable"}, status_code=502)
+    if request is None:
+        return JSONResponse(data, status_code=r.status_code)
+    return conditional_json(request, data, r.status_code)
 
 
-async def _core(actor: Actor, path: str, params: dict | None = None) -> JSONResponse:
+async def _core(actor: Actor, path: str, params: dict | None = None, request: Request | None = None) -> Response:
     target = httpx.URL(path, params=params).raw_path
     header = delegation.issue(parts()["delegation_key"], actor.ref, target)
-    return await _get(config.CORE_URL, target.decode("ascii"), headers={delegation.HEADER: header})
+    return await _get(config.CORE_URL, target.decode("ascii"), headers={delegation.HEADER: header}, request=request)
 
 
 @app.get("/v1/verdicts")
@@ -206,7 +212,7 @@ async def verdicts(request: Request):
         return denied
     assert actor is not None
     allowed = {"limit", "action", "code", "dest_id", "path_mode", "since"}
-    return await _core(actor, "/v1/verdicts", {k: v for k, v in request.query_params.items() if k in allowed})
+    return await _core(actor, "/v1/verdicts", {k: v for k, v in request.query_params.items() if k in allowed}, request)
 
 
 @app.get("/v1/verdicts/{request_ref}")
@@ -220,7 +226,22 @@ async def verdict(request_ref: str, request: Request):
     return await _core(actor, f"/v1/verdicts/{request_ref}")
 
 
-PATHMON_VIEWS = ("flow", "requests", "ohttp", "rules", "actions", "alerts", "delivery")
+PATHMON_VIEWS = ("flow", "requests", "ohttp", "rules", "actions", "alerts", "delivery", "live")
+
+
+def _pathmon_params(view: str, query) -> dict:
+    """중계할 질의 값만 형식을 확인해 넘긴다. live 만 since(순번)·epoch(16진수)를 받는다."""
+    out = {}
+    limit = query.get("limit")
+    if limit is not None and limit.isdigit() and len(limit) <= 4:
+        out["limit"] = limit
+    if view == "live":
+        since, epoch = query.get("since"), query.get("epoch")
+        if since is not None and since.isdigit() and len(since) <= 12:
+            out["since"] = since
+        if epoch is not None and 0 < len(epoch) <= 16 and all(c in "0123456789abcdef" for c in epoch):
+            out["epoch"] = epoch
+    return out
 
 
 @app.get("/v1/pathmon/{view}")
@@ -230,7 +251,8 @@ async def pathmon_view(view: str, request: Request):
         return denied
     if view not in PATHMON_VIEWS or not config.PATHMON_URL:
         return JSONResponse({"error": "not_found"}, status_code=404)
-    return await _get(config.PATHMON_URL, f"/v1/{view}", {k: v for k, v in request.query_params.items() if k == "limit"})
+    conditional = request if view != "live" else None  # live 는 증분 조회라 조건부 응답을 쓰지 않는다
+    return await _get(config.PATHMON_URL, f"/v1/{view}", _pathmon_params(view, request.query_params), request=conditional)
 
 
 @app.get("/v1/pathmon/requests/{request_ref}")

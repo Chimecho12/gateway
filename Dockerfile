@@ -22,6 +22,12 @@ FROM services AS terminal
 COPY lab/terminal ./lab/terminal
 COPY lab/tools/kc_token.py ./lab/tools/
 COPY testkit/clients/manifest_client.py ./testkit/clients/
+# 업무 단말 화면(lab.terminal.termui) 자산. control 이 /ui 를 N2SF_UI_DIR 로 내는 것과 같은 배치(/ui/<화면>/index.html, /ui/assets).
+# 호스트에서 cd frontend && npm run build 로 만든 dist 의 termui 와 assets(수백 KB)만 넣는다(.dockerignore 가 나머지 frontend 를 뺀다).
+# 빌드 전이면 비어 있고, 그때는 termui 건강 확인(check)이 실패해 알린다. 앱 폴더(/app) 밖에 둔다.
+COPY frontend/dist/termu[i] /ui/termui/
+COPY frontend/dist/asset[s] /ui/assets/
+ENV N2SF_UI_DIR=/ui
 
 FROM services AS relay-test
 COPY lab/tools/bypass.py ./lab/tools/

@@ -110,6 +110,41 @@ export interface TraceView {
   steps: TraceStep[];
 }
 
+/** 실시간 관제 요청 한 건(pathmon /v1/live). 원문 없음: 단계별 결과·코드·경로·목적지만. */
+export interface LiveRequest {
+  request_ref: string;
+  seq: number;
+  last_stage: Stage;
+  verdict: Verdict;
+  codes: string[];
+  dest_id: string | null;
+  transport: TelemetryEvent["transport"];
+  ohttp: boolean;
+  policy_version: string | null;
+  first_ts: number;
+  ts: number;
+  steps: TraceStep[];
+}
+
+/** 실시간 관제(증분 조회). since·epoch 가 맞으면 그 뒤 바뀐 요청만, 아니면 reset=true 와 최근 요청을 처음부터 준다. */
+export interface LiveView {
+  epoch: string;
+  seq: number;
+  reset: boolean;
+  now: number;
+  policy_version: string;
+  transport_mode: BundleTransport["mode"];
+  requests: LiveRequest[];
+  minute: { window_s: number; requests: number; block: number; hold: number; error: number };
+  destinations: {
+    dest_id: string;
+    status: "active" | "suspended" | "unknown";
+    reason_code: string | null;
+    by: "auto" | "admin" | null;
+    at: number | null;
+  }[];
+}
+
 /** GET /v1/pathmon/ohttp */
 export interface OhttpView {
   key_id: number | null;

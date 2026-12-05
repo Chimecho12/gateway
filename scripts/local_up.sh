@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Docker 없이 한 컴퓨터에서 여덟 서비스를 바로 띄운다(기능 확인용, 영역 격리는 없음).
-#   8080 core, 8081 egress, 8082 relay, 8083 node, 8084 node_int, 8085 dlp, 8086 pathmon, 8087 control
+# Docker 없이 한 컴퓨터에서 여덟 서비스와 업무 단말 화면을 바로 띄운다(기능 확인용, 영역 격리는 없음).
+#   8080 core, 8081 egress, 8082 relay, 8083 node, 8084 node_int, 8085 dlp, 8086 pathmon, 8087 control, 8090 termui(업무 단말 화면)
 # core·egress 는 텔레메트리를 pathmon 으로 보낸다. 실험 정책 판은 state/policy_live, 정지·재개는 state/policy_status,
 # relay·node 의 시험 관측 기록은 .run/obs, control 의 승인 이력·시험 관측 보관은 .run/control 에 둔다.
 # 재전송 장부(텔레메트리 서명·반입·노드·봉투·위임 nonce, R2-L1)는 서비스마다 .run/runtime/<이름> 에 둔다.
@@ -33,6 +33,11 @@ start egress egress lab.services.egress_app:app 8081
 start relay relay lab.services.relay_app:app 8082
 start node node lab.services.node_app:app 8083 ext
 start node_int node_int lab.services.node_app:app 8084 int
+# 업무 단말 화면(termui, 127.0.0.1:8090). 단말 상태(state/terminal)로 질문을 만들어 core(8080)로만 보낸다.
+# 토큰은 이 스크립트가 넣지 않는다. 호스트에서 .run/ui/token.json 에 넣으면 요청마다 다시 읽는다(docs/demo_runbook.md 1-1절).
+mkdir -p "$RUN/ui"
+N2SF_STATE="$ROOT/state/terminal" N2SF_TOKEN_FILE="$RUN/ui/token.json" nohup "$PY" -m lab.terminal.termui --host 127.0.0.1 --port 8090 >"$RUN/termui.log" 2>&1 &
+echo $! >"$RUN/termui.pid"
 ready() {
   case "$1" in
     8080) "$PY" -m lab.tools.healthcheck "$1" >/dev/null 2>&1 ;;
@@ -40,7 +45,7 @@ ready() {
     *) curl -fs "http://127.0.0.1:$1/healthz" >/dev/null 2>&1 ;;
   esac
 }
-for port in 8086 8087 8085 8080 8081 8082 8083 8084; do
+for port in 8086 8087 8085 8080 8081 8082 8083 8084 8090; do
   healthy=0
   for _ in $(seq 1 75); do
     if ready "$port"; then healthy=1; break; fi
@@ -55,3 +60,7 @@ for port in 8086 8087 8085 8080 8081 8082 8083 8084; do
   fi
 done
 echo "여덟 서비스를 띄웠습니다(dlp 8085, pathmon 8086, control 8087 포함). 로그: $RUN/*.log"
+echo "업무 단말 화면: http://127.0.0.1:8090/ (토큰 파일 .run/ui/token.json, 넣는 법은 docs/demo_runbook.md 1-1절)"
+if ! curl -fs http://127.0.0.1:8090/healthz | grep -q '"ui":true'; then
+  echo "주의: 업무 단말 화면 자산이 없습니다. cd frontend && npm ci && npm run build 뒤 새로 고칩니다(서버는 다시 띄우지 않아도 됩니다)" >&2
+fi

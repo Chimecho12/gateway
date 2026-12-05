@@ -208,6 +208,7 @@ SERVICE_POSTS = {
     "lab.services.pathmon_app": "/v1/events",
     "lab.services.relay_app": "/",
     "lab.services.node_app": "/",
+    "lab.terminal.termui": "/api/ask",  # 업무 단말 화면(시연)
 }
 
 

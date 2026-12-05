@@ -172,6 +172,8 @@ async def chat(request: Request):
         "request_ref": record["request_ref"],
         "stages": [{"stage": s["stage"], "result": s["result"], "codes": s["codes"]} for s in record["stages"]],
         "evidence_check": outcome.import_result.detail if outcome.import_result else None,
+        # 반입 검증을 통과한 응답만: 노드 처리 증거에 적힌 모델 ID(업무 단말 화면이 '응답한 모델'로 보인다)
+        "model_id": outcome.import_result.model_id if (outcome.action == "PASS" and outcome.import_result and outcome.import_result.ok) else None,
         "policy_version": record["policy_version"],
         "scope_version": record["scope_version"],
         "turn_ref": decision.certificate.cert_hash if (outcome.action == "PASS" and decision.certificate) else None,

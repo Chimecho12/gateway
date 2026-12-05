@@ -18,5 +18,5 @@
     "noEmit": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["shared", "admin", "pathctl", "tests", "vite.config.ts"]
+  "include": ["shared", "admin", "pathctl", "termui", "tests", "vite.config.ts"]
 }

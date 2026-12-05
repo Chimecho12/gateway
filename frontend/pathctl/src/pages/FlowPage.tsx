@@ -150,9 +150,9 @@ function RelayBNote() {
 }
 
 export function FlowPage() {
-  const flow = useApi<FlowView>("/v1/pathmon/flow", 5000);
-  const ohttp = useApi<OhttpView>("/v1/pathmon/ohttp", 5000);
-  const recent = useApi<RequestList>("/v1/pathmon/requests?limit=8", 5000);
+  const flow = useApi<FlowView>("/v1/pathmon/flow", 2000);
+  const ohttp = useApi<OhttpView>("/v1/pathmon/ohttp", 2000);
+  const recent = useApi<RequestList>("/v1/pathmon/requests?limit=8", 2000);
   const [selected, setSelected] = useState<string | null>("egress-relay");
   const onSelect = useCallback((id: string) => setSelected(id), []);
   const spec = useMemo(() => (flow.data ? buildFlow(flow.data, ohttp.data) : null), [flow.data, ohttp.data]);

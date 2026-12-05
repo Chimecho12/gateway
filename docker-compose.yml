@@ -8,6 +8,12 @@
 #   zone_c(외부 AI, 공개) : relay ─ node
 #   mgmt(관리망, internal): control(8087) ─ control_gate
 #   mgmt_edge             : control_gate 만. 호스트 127.0.0.1:8087 을 control:8087 로 잇는 상태 없는 TCP 중계(R2-M4)
+#   ui_net(internal)      : terminal_ui ─ terminal_ui_gate (업무 단말 화면, 시연용 profile termui)
+#   ui_edge               : terminal_ui_gate 만. 호스트 127.0.0.1:8090 을 terminal_ui:8090 으로 잇는 상태 없는 TCP 중계
+# 업무 단말 화면(terminal_ui)은 단말 이미지로 lab.terminal.termui 를 돌린다. 단말 망(zone_a)과 ui_net(둘 다 internal)에만 붙고
+# 인터넷으로 나가는 망에는 붙지 않는다. 질문은 gateway_core 로만 간다. 단일 PC 에서는 docker compose --profile termui up -d
+# (또는 COMPOSE_PROFILES=termui)로 함께 띄운다. VM(term)에서는 덮어쓰기가 --uds /run/n2sf-ui/termui.sock 으로 바꾸고 중계는 쓰지 않는다.
+# 토큰 파일(N2SF_TOKEN_FILE=/run/n2sf-ui/token.json)은 호스트가 N2SF_UI_SOCK_DIR(기본 ./run/ui)에 넣는다. 단말 이미지에는 발급자 열쇠가 없다.
 # Docker 의 internal 망은 포트를 공개하지 못하고, Docker Desktop 에서는 브리지 마스커레이드를 꺼도 밖으로 나가는 연결이
 # 막히지 않음을 실측했다. 그래서 control 은 internal 망(zone_b, mgmt)에만 두고, 바깥에 닿는 쪽에는 열쇠·상태가 없는
 # 중계(lab.tools.tcp_gate)만 둔다. 실제 gw VM 에서는 control 이 host-only 관리망 주소에 직접 붙는다(deploy/vm/gw).
@@ -57,6 +63,28 @@ services:
     command: ["sleep", "infinity"]
     volumes: ["${N2SF_STATE_ROOT:-./state}/terminal:/state:ro"]  # 발급자 열쇠 없음. 토큰은 실행 때 환경 변수로만(R2-H1)
     networks: [zone_a]
+
+  terminal_ui:  # 업무 단말 화면(시연). 읽기 전용 루트·능력 제거·uid 10001(*app). 화면 자산은 단말 이미지의 /ui
+    <<: *app
+    image: n2sf-terminal:local
+    build: {context: ., dockerfile: Dockerfile, target: terminal}
+    profiles: [termui]
+    command: ["python", "-m", "lab.terminal.termui", "--host", "0.0.0.0", "--port", "8090"]  # VM: --uds /run/n2sf-ui/termui.sock
+    environment: {N2SF_TOKEN_FILE: /run/n2sf-ui/token.json, N2SF_UI_GID: "${N2SF_UI_GID:-}", N2SF_UI_DIR: /ui}
+    volumes:
+      - "${N2SF_STATE_ROOT:-./state}/terminal:/state:ro"  # terminal 과 같은 단말 상태(발급자 열쇠 없음)
+      - "${N2SF_UI_SOCK_DIR:-./run/ui}:/run/n2sf-ui"  # 토큰 파일(호스트가 넣음)과 VM 의 유닉스 소켓
+    healthcheck: {<<: *health, test: ["CMD", "python", "-m", "lab.terminal.termui", "check", "--port", "8090"]}
+    networks: [zone_a, ui_net]
+
+  terminal_ui_gate:  # 단일 PC 전용 공개 중계(control_gate 와 같은 방식). 열쇠·상태·볼륨 없음
+    <<: *app
+    profiles: [termui]
+    command: ["python", "-m", "lab.tools.tcp_gate", "--listen", "0.0.0.0:8090", "--target", "terminal_ui:8090"]
+    ports: ["127.0.0.1:8090:8090"]
+    healthcheck: {<<: *health, test: ["CMD", "python", "-m", "lab.tools.healthcheck", "8090"]}
+    depends_on: [terminal_ui]
+    networks: [ui_net, ui_edge]
 
   gateway_core:
     <<: *app
@@ -186,7 +214,13 @@ networks:
   relay_net: {internal: true, labels: *check-labels}
   zone_c: {internal: true, labels: *check-labels}
   mgmt: {internal: true, labels: *check-labels}  # 관리망: control 은 밖으로 나가지 못한다(R2-M4)
+  ui_net: {internal: true, labels: *check-labels}  # terminal_ui ─ terminal_ui_gate 만
   mgmt_edge:  # control_gate 만. 호스트 127.0.0.1 바인딩 공개용(마스커레이드 끔. Docker Desktop 에서는 이것만으로 바깥이 막히지 않는다)
+    labels: *check-labels
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.bridge.host_binding_ipv4: "127.0.0.1"
+  ui_edge:  # terminal_ui_gate 만. 호스트 127.0.0.1:8090 공개용(mgmt_edge 와 같은 설정)
     labels: *check-labels
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"

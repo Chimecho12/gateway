@@ -64,9 +64,9 @@ export function mergeHistory(actions: ActionsView | null, approvals: ApprovalsVi
 
 export function RiskPage() {
   const token = useToken();
-  const rules = useApi<RulesView>("/v1/pathmon/rules", 5000);
-  const actions = useApi<ActionsView>("/v1/pathmon/actions", 5000);
-  const approvals = useApi<ApprovalsView>(token ? "/v1/approvals" : null, 5000);
+  const rules = useApi<RulesView>("/v1/pathmon/rules", 3000);
+  const actions = useApi<ActionsView>("/v1/pathmon/actions", 3000);
+  const approvals = useApi<ApprovalsView>(token ? "/v1/approvals" : null, 3000);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState("노드 정상화 확인");

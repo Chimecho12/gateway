@@ -169,7 +169,7 @@ def test_ui05_pathmon_aliases_match_read_api(monkeypatch, pathmon_mon):
 
 def _sources() -> list[Path]:
     out: list[Path] = []
-    for sub in ("shared", "admin", "pathctl"):
+    for sub in ("shared", "admin", "pathctl", "termui"):
         out += [p for p in (FRONTEND / sub).rglob("*") if p.suffix in (".ts", ".tsx", ".html") and "generated" not in p.parts]
     return out
 

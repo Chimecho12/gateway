@@ -78,9 +78,28 @@ export interface RequestOptions {
   method?: "GET" | "POST";
   body?: unknown;
   signal?: AbortSignal;
+  /** 앞서 받은 ETag. 주면 If-None-Match 로 보내고, 서버가 304 면 본문 없이 끝난다(apiGetConditional). */
+  etag?: string | null;
+}
+
+/** 조건부 읽기 결과. notModified 면 data 는 null 이고 화면은 앞서 받은 자료를 그대로 쓴다. */
+export interface Conditional<T> {
+  data: T | null;
+  etag: string | null;
+  notModified: boolean;
 }
 
 export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const r = await exchange<T>(path, { ...opts, etag: null });
+  return r.data as T;
+}
+
+/** 같은 자료를 자주 다시 읽는 화면용(관제 1~3초 주기). 서버가 바뀐 것이 없다고 하면(304) 본문을 받지 않는다. */
+export function apiGetConditional<T>(path: string, etag: string | null, signal?: AbortSignal): Promise<Conditional<T>> {
+  return exchange<T>(path, { signal, etag });
+}
+
+async function exchange<T>(path: string, opts: RequestOptions): Promise<Conditional<T>> {
   if (!/^\/v1\/[A-Za-z0-9/_.?=&%-]*$/.test(path) || path.includes("..")) {
     throw new ApiError("bad_path", 0, `허용하지 않는 경로: ${path}`);
   }
@@ -88,6 +107,7 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
   const token = getToken();
   if (token) headers.authorization = `Bearer ${token}`;
   if (opts.body !== undefined) headers["content-type"] = "application/json";
+  if (opts.etag) headers["if-none-match"] = opts.etag;
   let res: Response;
   try {
     res = await fetch(path, {
@@ -102,6 +122,9 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") throw e;
     throw new ApiError("network", 0, "서버에 닿지 않음");
+  }
+  if (res.status === 304 && opts.etag) {
+    return { data: null, etag: res.headers.get("etag") ?? opts.etag, notModified: true };
   }
   const type = res.headers.get("content-type") ?? "";
   if (!type.toLowerCase().startsWith("application/json")) {
@@ -122,7 +145,7 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
   if (raw.length) {
     throw new ApiError("raw_fields", res.status, `원문 필드가 있는 응답은 그리지 않는다: ${raw.join(", ")}`);
   }
-  return data as T;
+  return { data: data as T, etag: res.headers.get("etag"), notModified: false };
 }
 
 export function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {

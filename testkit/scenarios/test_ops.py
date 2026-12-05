@@ -273,7 +273,8 @@ def test_op06b_frontend_never_uses_local_storage():
 
 # OP07~OP09 compose·이미지 하드닝, 관리망 -------------------------------------------------------------------
 
-APP_SERVICES = ("terminal", "gateway_core", "gateway_egress", "pathmon", "control", "control_gate", "dlp", "node_int", "relay", "node")
+APP_SERVICES = ("terminal", "terminal_ui", "terminal_ui_gate", "gateway_core", "gateway_egress", "pathmon", "control", "control_gate", "dlp",
+                "node_int", "relay", "node")
 
 
 def test_op07_every_app_service_is_non_root_read_only_and_capability_free():
@@ -291,12 +292,22 @@ def test_op07_every_app_service_is_non_root_read_only_and_capability_free():
 def test_op08_only_control_gate_publishes_and_only_on_loopback_and_mgmt_is_internal():
     compose = _yaml(ROOT / "docker-compose.yml")
     published = {n: s["ports"] for n, s in compose["services"].items() if s.get("ports")}
-    assert published == {"control_gate": ["127.0.0.1:8087:8087"]}
+    # 공개는 상태 없는 중계 둘(관리망 control, 시연용 업무 단말 화면)만, 둘 다 호스트 127.0.0.1 에만
+    assert published == {"control_gate": ["127.0.0.1:8087:8087"], "terminal_ui_gate": ["127.0.0.1:8090:8090"]}
     nets = compose["networks"]
-    assert all(nets[n]["internal"] is True for n in ("zone_a", "zone_b", "relay_net", "zone_c", "mgmt"))
+    assert all(nets[n]["internal"] is True for n in ("zone_a", "zone_b", "relay_net", "zone_c", "mgmt", "ui_net"))
     assert set(compose["services"]["control"]["networks"]) == {"zone_b", "mgmt"}
     assert set(compose["services"]["control_gate"]["networks"]) == {"mgmt", "mgmt_edge"}
     assert "volumes" not in compose["services"]["control_gate"] and "environment" not in compose["services"]["control_gate"]
+    # 업무 단말 화면은 단말 망(zone_a)과 중계용 internal 망에만 붙는다(인터넷으로 나가는 망 없음). 중계는 열쇠·상태가 없다
+    ui, gate = compose["services"]["terminal_ui"], compose["services"]["terminal_ui_gate"]
+    assert set(ui["networks"]) == {"zone_a", "ui_net"} and "ports" not in ui
+    assert set(gate["networks"]) == {"ui_net", "ui_edge"} and "volumes" not in gate and "environment" not in gate
+    assert ui["profiles"] == ["termui"] and gate["profiles"] == ["termui"]
+    assert ui["image"] == "n2sf-terminal:local" and ui["build"]["target"] == "terminal"
+    assert ui["environment"]["N2SF_TOKEN_FILE"] == "/run/n2sf-ui/token.json"
+    assert any(str(v).endswith(":/run/n2sf-ui") and "N2SF_UI_SOCK_DIR" in str(v) for v in ui["volumes"])
+    assert all(":ro" in str(v) for v in ui["volumes"] if "/state" in str(v))
     for name, svc in compose["services"].items():  # 정책 묶음 서명 열쇠·발급자 열쇠는 어느 컨테이너에도 붙이지 않는다
         assert not any(re.search(r"/(admin|issuer)(:|$)", str(v)) for v in svc.get("volumes", [])), name
     assert "N2SF_POLICY_SIGNING_KEY" not in json.dumps(compose["services"]["control"])

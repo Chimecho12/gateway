@@ -3,6 +3,9 @@
 .venv
 **/node_modules
 frontend
+# 단말 이미지(terminal 대상)의 업무 단말 화면 자산만 다시 넣는다(빌드 결과, 원본·node_modules 는 빠진 채)
+!frontend/dist/termui
+!frontend/dist/assets
 state
 state_*
 secure

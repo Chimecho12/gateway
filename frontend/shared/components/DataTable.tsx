@@ -17,9 +17,11 @@ export interface DataTableProps<T> {
   empty?: ReactNode;
   caption?: string;
   rowLabel?: (row: T) => string;
+  /** 행에 더할 클래스(예: 새로 들어온 행 row-new). */
+  rowClassName?: (row: T) => string | undefined;
 }
 
-export function DataTable<T>({ columns, rows, rowKey, onRowClick, selectedKey, empty, caption, rowLabel }: DataTableProps<T>) {
+export function DataTable<T>({ columns, rows, rowKey, onRowClick, selectedKey, empty, caption, rowLabel, rowClassName }: DataTableProps<T>) {
   const onKey = (e: KeyboardEvent<HTMLTableRowElement>, row: T) => {
     if (onRowClick && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
@@ -49,10 +51,11 @@ export function DataTable<T>({ columns, rows, rowKey, onRowClick, selectedKey, e
           ) : (
             rows.map((row) => {
               const key = rowKey(row);
+              const cls = [onRowClick ? "clickable" : "", rowClassName?.(row) ?? ""].filter(Boolean).join(" ");
               return (
                 <tr
                   key={key}
-                  className={onRowClick ? "clickable" : undefined}
+                  className={cls || undefined}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
                   onKeyDown={onRowClick ? (e) => onKey(e, row) : undefined}
                   tabIndex={onRowClick ? 0 : undefined}

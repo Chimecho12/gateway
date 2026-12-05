@@ -7,64 +7,24 @@ import { ErrorBanner, ExperimentBanner, experimentReasons } from "../../../share
 import { CodeExplain, CodeList } from "../../../shared/components/CodeBadge";
 import { DataTable } from "../../../shared/components/DataTable";
 import { PageHead } from "../../../shared/components/Shell";
-import { StageTrail, type TrailStep } from "../../../shared/components/StageTrail";
+import { StageTrail } from "../../../shared/components/StageTrail";
 import { KeyValues, Loadable, Refresh } from "../../../shared/components/Status";
 import { STAGE_NAMES, stageEvidence } from "../../../shared/components/VerdictEvidence";
 import { describeError } from "../../../shared/api";
 import { CLAIMS } from "../../../shared/claims";
 import { RESULT_LABEL, toneOfResult } from "../../../shared/codes";
 import { fmtMs, fmtTime, shortRef } from "../../../shared/format";
+import { firstStage, traceRows, type TraceRow } from "../../../shared/trace";
 import { href, navigate } from "../../../shared/router";
-import type { RequestList, TraceStep, TraceView, VerdictRecord } from "../../../shared/types/api";
+import type { RequestList, TraceView, VerdictRecord } from "../../../shared/types/api";
 import { useApi } from "../../../shared/useApi";
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
-/** 화면에 보이는 단계 순서. egress_sent·egress_failed 는 '송신'에 묶는다. */
-const DISPLAY: { key: string; name: string; stages: string[] }[] = [
-  { key: "auth", name: "인증", stages: ["auth"] },
-  { key: "posture", name: "단말 상태", stages: ["posture"] },
-  { key: "format", name: "형식", stages: ["format"] },
-  { key: "dlp", name: "DLP", stages: ["dlp"] },
-  { key: "certificate", name: "확인서", stages: ["certificate"] },
-  { key: "send", name: "송신", stages: ["send", "egress_sent", "egress_failed"] },
-  { key: "import", name: "반입 판정", stages: ["import"] },
-  { key: "deliver", name: "전달", stages: ["deliver"] },
-];
-
-export interface TraceRow extends TrailStep {
-  steps: TraceStep[];
-}
-
-/** 텔레메트리 단계들을 화면 단계로 묶는다. 이벤트가 없는 단계는 '도달 안 함'이다. */
-export function traceRows(steps: readonly TraceStep[]): TraceRow[] {
-  return DISPLAY.map((d) => {
-    const mine = steps.filter((s) => d.stages.includes(s.stage));
-    const codes = [...new Set(mine.flatMap((s) => s.codes))];
-    const result = mine.length === 0 ? "not_reached" : mine.some((s) => s.verdict === "block") ? "block" : (mine[mine.length - 1]?.verdict ?? "unknown");
-    const extra: string[] = [];
-    if (d.key === "send") {
-      const s = mine.find((x) => x.key_id !== null || x.relay_id) ?? mine[0];
-      if (s?.transport) extra.push(`경로 ${s.transport}`);
-      if (s?.key_id !== null && s?.key_id !== undefined) extra.push(`key_id ${s.key_id}`);
-      if (s?.relay_id) extra.push(`릴레이 ${s.relay_id}`);
-      const resp = mine.find((x) => x.resp_kind)?.resp_kind;
-      if (resp) extra.push(`응답 ${resp}`);
-    }
-    return { key: d.key, name: d.name, result, codes, extra, steps: mine };
-  });
-}
-
-export function firstStage(rows: readonly TraceRow[]): string {
-  return (
-    rows.find((r) => r.codes.length > 0 || r.result === "block" || r.result === "hold" || r.result === "error")?.key ??
-    [...rows].reverse().find((r) => r.result !== "not_reached")?.key ??
-    "dlp"
-  );
-}
+export { firstStage, traceRows, type TraceRow } from "../../../shared/trace";
 
 export function TraceList() {
-  const state = useApi<RequestList>("/v1/pathmon/requests?limit=100", 5000);
+  const state = useApi<RequestList>("/v1/pathmon/requests?limit=100", 2000);
   return (
     <>
       <PageHead
