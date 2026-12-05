@@ -93,6 +93,8 @@ async def healthz():
         policy = await asyncio.to_thread(runtime.policy.current)
     except (OSError, ValueError, PolicyError):
         policy = None
+    if runtime.store.write_failed:
+        await asyncio.to_thread(runtime.store.recheck_write_failure)
     store = runtime.store.stats()
     pc02 = runtime.policy.suspension_stats()
     return {

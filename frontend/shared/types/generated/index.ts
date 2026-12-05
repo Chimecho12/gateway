@@ -5,6 +5,8 @@ export type { DlpJudgeResponse } from "./dlp_judge_response";
 export { DlpJudgeResponseSchemaId } from "./dlp_judge_response";
 export type { DlpScope } from "./dlp_scope";
 export { DlpScopeSchemaId } from "./dlp_scope";
+export type { EmitterStats } from "./emitter_stats";
+export { EmitterStatsSchemaId } from "./emitter_stats";
 export type { ExternalCertificate } from "./external_certificate";
 export { ExternalCertificateSchemaId } from "./external_certificate";
 export type { InternalCertificate } from "./internal_certificate";

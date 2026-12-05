@@ -1,8 +1,8 @@
 // control·pathmon 읽기 API 응답 타입. 스키마 파일이 있는 자료는 생성 타입(./generated)을 그대로 쓰고,
 // 여기에는 스키마가 없는 관제·승인·관측 응답만 둔다(w2-dev-b 보고서 (다) 형식). 같은 필드를 다시 정의하지 않는다.
-import type { PolicyBundle, TelemetryEvent, VerdictRecord } from "./generated";
+import type { EmitterStats, PolicyBundle, TelemetryEvent, VerdictRecord } from "./generated";
 
-export type { VerdictRecord, TelemetryEvent, PolicyBundle };
+export type { EmitterStats, VerdictRecord, TelemetryEvent, PolicyBundle };
 
 export type Health = "ok" | "warn" | "bad";
 export type Transport = NonNullable<TelemetryEvent["transport"]>;
@@ -173,18 +173,8 @@ export interface ActionsView {
   }[];
 }
 
-export type DropReason = "queue_full" | "network" | "rejected" | "urgent_failed";
+export type DropReason = keyof EmitterStats["dropped_by_reason"];
 export type RejectReason = "signature" | "format" | "source" | "stale" | "replay";
-
-export interface EmitterStats {
-  url_set: boolean;
-  queued: number;
-  dropped: number;
-  dropped_by_reason: Record<DropReason, number>;
-  urgent_sent: number;
-  invalid: number;
-  pc02_pending?: number;
-}
 
 /** GET /v1/pathmon/delivery: 텔레메트리 전달 상태(R2-M2). 발행기의 사유별 버림, 바로 보낸 정지 이벤트, 수신 거부 사유 */
 export interface DeliveryView {

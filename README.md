@@ -55,6 +55,8 @@ bash scripts/local_up.sh && bash scripts/suite.sh local; bash scripts/local_down
 
 종전 정책 상태를 이어 쓰려면 `bash scripts/local_down.sh`로 서비스를 끈 뒤 `state/policy_live/policy_status.json`을 `state/policy_status/`로 옮기고 다시 띄운다. 재개 검증 키와 `.run/runtime/`의 표식도 함께 보존한다.
 
+재기동 시 직전 종료의 봉인 저장소 잠금에 관한 안내가 보이면 `bash scripts/local_down.sh`로 서비스를 내리고 몇 초 뒤 `bash scripts/local_up.sh`를 다시 실행한다.
+
 반입 공격·경로 관제(R01~R04, PC01, PC02), 경로 ②/③ 비교표, 관측 실험:
 
 ```bash

@@ -47,6 +47,11 @@ export function DeliveryCard() {
                 },
                 { key: "u", header: "바로 보낸 정지 이벤트", render: ([, e]) => (e ? e.urgent_sent : "-") },
                 { key: "p", header: "PC02 저장 확인 필요", render: ([, e]) => e?.pc02_pending ?? "-" },
+                {
+                  key: "s",
+                  header: "봉인 저장소 쓰기 실패",
+                  render: ([, e]) => e?.store_write_failed === true ? "있음" : e?.store_write_failed === false ? "없음" : "-",
+                },
               ]}
             />
             <p className="small muted" data-testid="receiver-rejected">

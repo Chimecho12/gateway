@@ -84,11 +84,14 @@ class VerdictStoreLockError(SealedError):
 
 class VerdictStore:
     def __init__(self, directory: Path | None = None, key: StoreKey | None = None, keep_in_memory: int = 1000,
-                 rotate_bytes: int = ROTATE_BYTES, *, repair_tail: bool = False, recheck_seconds: float = RECHECK_SECONDS) -> None:
+                 rotate_bytes: int = ROTATE_BYTES, *, repair_tail: bool = False, recheck_seconds: float = RECHECK_SECONDS,
+                 lock_wait_seconds: float = 0) -> None:
         if directory is not None and key is None:
             raise ValueError("디스크 저장소에는 저장소 열쇠가 필요하다(keys/store_key.json)")
         if not math.isfinite(recheck_seconds) or recheck_seconds <= 0:
             raise ValueError("저장소 재검증 간격은 유한한 양수여야 한다")
+        if not math.isfinite(lock_wait_seconds) or lock_wait_seconds < 0:
+            raise ValueError("저장소 잠금 대기 시간은 유한한 0 이상이어야 한다")
         self._dir = directory
         self._key = key
         self._rotate = rotate_bytes
@@ -106,12 +109,7 @@ class VerdictStore:
         self._directory_lock = None
         if directory is not None:
             directory.mkdir(parents=True, exist_ok=True)
-            try:
-                self._directory_lock = open_exclusive_directory_lock(directory / ".verdict-store.lock")
-            except FileLockBusy:
-                raise VerdictStoreLockError("봉인 저장소가 사용 중이다. core 또는 복구 도구를 먼저 종료한다") from None
-            except FileLockPlatformError:
-                raise VerdictStoreLockError("봉인 저장소의 잠금 환경이 다르다. core와 같은 환경에서 복구한다") from None
+            self._acquire_directory_lock(directory / ".verdict-store.lock", lock_wait_seconds)
             try:
                 if repair_tail:
                     self._repair_tails()
@@ -120,6 +118,25 @@ class VerdictStore:
             except BaseException:
                 self.close()
                 raise
+
+    def _acquire_directory_lock(self, lock_dir: Path, wait_seconds: float) -> None:
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                self._directory_lock = open_exclusive_directory_lock(lock_dir)
+                return
+            except FileLockBusy:
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(0.1, remaining))
+                    if time.monotonic() < deadline:
+                        continue
+                raise VerdictStoreLockError("봉인 저장소가 사용 중이다. core 또는 복구 도구를 먼저 종료한다") from None
+            except FileLockPlatformError:
+                raise VerdictStoreLockError(
+                    "봉인 저장소의 잠금 환경이 다르다. core를 끄고 감사 폴더를 백업한 뒤 "
+                    ".verdict-store.lock 폴더를 옮기고(삭제하지 않는다) core와 같은 환경에서 다시 연다"
+                ) from None
 
     def __enter__(self) -> VerdictStore:
         return self
@@ -149,14 +166,32 @@ class VerdictStore:
                 f.truncate(offset)
                 os.fsync(f.fileno())
 
-    def _reload(self, name: str) -> None:
+    def _reload(self, name: str, *, recover: bool = True) -> None:
         if name == VERDICTS_FILE:
-            rows = [_entry(obj, location) for obj, location in self._scan(name, recover=True)]
+            rows = [_entry(obj, location) for obj, location in self._scan(name, recover=recover)]
             self._index = rows
             self._by_ref = {entry.request_ref: entry for entry in rows if entry.request_ref}
         else:
-            for _ in self._scan(name, recover=True):
+            for _ in self._scan(name, recover=recover):
                 pass
+
+    def _reload_failed_write(self, name: str, *, recover: bool) -> None:
+        try:
+            self._reload(name, recover=recover)
+        finally:
+            self._retry_after = time.monotonic() + self._recheck_seconds
+
+    def recheck_write_failure(self) -> None:
+        """건강 확인에서는 디스크를 바꾸지 않고 실패한 사슬을 재검증한다."""
+        with self._lock:
+            name = self._failed_write
+            if name is None or time.monotonic() < self._retry_after:
+                return
+            try:
+                self._reload_failed_write(name, recover=False)
+            except (OSError, SealedError):
+                return
+            self._failed_write = None
 
     # 조각 파일 -----------------------------------------------------------------
 
@@ -198,10 +233,7 @@ class VerdictStore:
         if self._failed_write is not None:
             if time.monotonic() < self._retry_after:
                 raise SealedError("봉인 저장소 쓰기 실패 후 재검증 대기 중이다")
-            try:
-                self._reload(self._failed_write)
-            finally:
-                self._retry_after = time.monotonic() + self._recheck_seconds
+            self._reload_failed_write(self._failed_write, recover=True)
         count, prev = self._heads[name]
         row = seal(self._key, KINDS[name], obj, seq=count + 1, prev=prev)
         line = (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8")

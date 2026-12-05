@@ -69,9 +69,11 @@ MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T gateway_core \
 docker compose start gateway_core
 ```
 
-Windows Docker Desktop에서는 서비스 이미지로 복구한다. 봉인 저장소의 잠금 폴더는 첫 개방 시 파일 잠금 환경을 기록한다. 같은 환경에서는 프로세스가 종료되면 다시 열 수 있다. Windows와 Linux 사이의 저장소 이관은 core를 중지하고 백업한 뒤 봉인 파일과 숨김 사슬 표식을 새 경로에 복사해 진행한다.
+Windows Docker Desktop에서는 서비스 이미지로 복구한다. 봉인 저장소의 잠금 폴더는 첫 개방 시 파일 잠금 환경을 기록한다. 같은 환경에서는 프로세스가 종료되면 다시 열 수 있다. core는 기동 시 사용 중인 잠금을 `N2SF_STORE_LOCK_WAIT_SECONDS`(기본 5초, 0이면 즉시 거부) 동안 다시 시도한다. 복구 도구는 즉시 거부한다.
 
-`/healthz`의 `ok`를 확인한다. 쓰기 실패 래치나 미완료 PC02 정지가 남으면 `ok=false`이며 Compose도 비정상으로 표시한다. 쓰기 재검증의 최소 간격은 `N2SF_STORE_RECHECK_SECONDS`로 설정한다(기본 5초).
+잠금 환경이 다르다는 오류가 나면 core와 실행 중인 복구 도구를 끄고 감사 폴더를 백업한 뒤 `.verdict-store.lock` 폴더를 옮기고(삭제하지 않는다) core와 같은 환경에서 다시 연다. 백업·이관 때 `.verdict-store.lock`은 복사하지 않는다. Windows와 Linux 사이의 저장소 이관은 core를 중지하고 백업한 뒤 봉인 파일과 숨김 사슬 표식을 새 경로에 복사해 진행한다.
+
+`/healthz`의 `ok`를 확인한다. 쓰기 실패 래치나 미완료 PC02 정지가 남으면 `ok=false`이며 Compose도 비정상으로 표시한다. `N2SF_STORE_RECHECK_SECONDS`(기본 5초)가 지나면 `/healthz`가 봉인 사슬을 읽기 전용으로 재검증하고 성공 시 쓰기 실패 래치를 해제한다. 관제의 텔레메트리 전달 표에서 봉인 저장소 쓰기 실패 여부와 PC02 미완료 수를 확인할 수 있다.
 
 Keycloak의 개발 모드, 내장 DB, 공개 클라이언트의 직접 비밀번호 발급은 `iam` 실습 설정이다. 운영 발급자의 서명 키 지문은 독립 경로로 받아 고정한다. 검증 스크립트는 지정된 지문을 대조하고 다른 지문을 주면 같은 서명 토큰이 거부되는지 확인한다.
 5. 전환을 확인하고 조직의 보존 절차에 따라 `state_old/`와 이전 감사 저장소를 보관한다. 예전 감사 파일을 읽는 동안에는 이전 봉인 열쇠가 필요하다.
@@ -105,6 +107,6 @@ bash scripts/iam_check.sh     # Keycloak 실검증(--profile iam)
 bash scripts/multivm_sim.sh   # 다중 VM 모의
 ```
 
-중단된 Keycloak 또는 다중 VM 검증은 실행을 종료한 뒤 각각 `bash scripts/iam_check.sh --down`, `bash scripts/multivm_sim.sh --down`으로 정리한다. 각 명령은 실행 소유 표식이 일치하는 컨테이너와 망을 정리한다.
+중단된 Docker Compose, Keycloak, 다중 VM 검증은 실행을 종료한 뒤 각각 `bash scripts/docker_check.sh --down`, `bash scripts/iam_check.sh --down`, `bash scripts/multivm_sim.sh --down`으로 정리한다. 각 명령은 실행 소유 표식이 일치하는 컨테이너와 망을 정리한다. 자원이 없으면 소유 표식 기록 전에 남은 빈 검증 폴더도 정리할 수 있다. 이미 정리가 끝난 경우에는 `정리할 것 없음`과 함께 종료 0을 반환한다.
 
 `check.sh` 는 `single-vm`, `single-vm+iam`, `single-vm+ops`, `single-vm+gpt2`, `gw`, `term`, `relay`, `node`, `node+gpt2`, `gw+sim`, `term+sim`, `relay+sim`, `node+sim`, `sim-guard` 가 모두 `정상` 이고, VM 별 서비스가 gw(control dlp gateway_core gateway_egress keycloak node_int pathmon), term(terminal), relay(relay), node(node) 로 나와야 한다.

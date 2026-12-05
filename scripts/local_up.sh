@@ -48,6 +48,9 @@ for port in 8086 8087 8085 8080 8081 8082 8083 8084; do
   done
   if [ "$healthy" -eq 0 ]; then
     echo "서비스 건강 확인 실패(포트 $port). $RUN/*.log 확인 후 bash scripts/local_down.sh" >&2
+    if [ "$port" -eq 8080 ]; then
+      echo "직전 종료의 잠금이 잠시 남았을 수 있다. 서비스를 내린 뒤 몇 초 기다렸다가 bash scripts/local_up.sh 를 다시 실행한다" >&2
+    fi
     exit 1
   fi
 done

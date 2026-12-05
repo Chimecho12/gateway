@@ -16,6 +16,7 @@ import secrets
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -54,6 +55,7 @@ def test_ct01_schema_versions_are_published():
     assert v["dlp_request"] == "1.1" and v["dlp_response"] == "1.1"
     assert v["internal_certificate"] == "3" and v["external_certificate"] == "2"
     assert v["node_evidence"] == "1" and v["telemetry_event"] == "2"
+    assert v["emitter_stats"] == "1.1"
     assert v["policy_bundle"] == "4" and v["dlp_scope"] == "1" and v["verdict_codes"] == "1" and v["verdict_record"] == "2"
 
 
@@ -387,13 +389,39 @@ def test_api01_core_endpoints_and_verdict_api(state, tmp_path, monkeypatch):
 ])
 def test_healthcheck_requires_ok_for_healthz(monkeypatch, port, extra, body, code):
     from lab.tools import healthcheck
-    from types import SimpleNamespace
 
     monkeypatch.setattr(healthcheck.sys, "argv", ["healthcheck", port, *extra])
     monkeypatch.setattr(healthcheck.safe_http, "call", lambda *_a, **_kw: SimpleNamespace(status_code=200, json=lambda: body))
     with pytest.raises(SystemExit) as result:
         healthcheck.main()
     assert result.value.code == code
+
+
+@pytest.mark.parametrize("flag", [True, False, 1, "true", None])
+def test_pathmon_delivery_only_forwards_boolean_store_status(monkeypatch, flag):
+    from lab.services import pathmon_app
+
+    async def health(_client, _method, _url, **_kwargs):
+        return SimpleNamespace(status_code=200, json=lambda: {
+            "ok": False,
+            "telemetry": TelemetryEmitter(None, "core").stats(),
+            "pc02": {"pending": 1},
+            "store": {"write_failed": flag, "private": "omitted"},
+        })
+
+    monkeypatch.setattr(pathmon_app.safe_http, "arequest", health)
+    monkeypatch.setattr(pathmon_app, "event_authenticator", lambda _state: SimpleNamespace(stats=dict))
+    monkeypatch.setattr(pathmon_app, "monitor", lambda: SimpleNamespace(stats=dict))
+    response = TestClient(pathmon_app.app).get("/v1/pathmon/delivery")
+    assert response.status_code == 200
+    core, egress = (response.json()["emitters"][name] for name in ("core", "egress"))
+    assert schema_errors("emitter_stats", core) == schema_errors("emitter_stats", egress) == []
+    assert core["pc02_pending"] == 1
+    assert "private" not in core and "store_write_failed" not in egress
+    if isinstance(flag, bool):
+        assert core["store_write_failed"] is flag
+    else:
+        assert "store_write_failed" not in core
 
 
 def test_legacy_local_policy_status_reports_migration(tmp_path, monkeypatch):

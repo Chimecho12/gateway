@@ -29,8 +29,28 @@ check_owned_ids() {
 
 check_cleanup_owned() {
   local marker containers networks
-  if [ ! -d "$WORK" ] || [ "$(cd "$WORK" && pwd -P)" != "$(pwd -P)/$WORK" ] ||
-    ! read -r marker < "$WORK/owner" || [[ ! "$marker" =~ ^[0-9a-f]{32}$ ]]; then
+  if [ -L "$WORK" ] || { [ -e "$WORK" ] &&
+    { [ ! -d "$WORK" ] || [ "$(cd "$WORK" && pwd -P)" != "$(pwd -P)/$WORK" ]; }; }; then
+    echo "정리 거부: $WORK 가 실제 검증 폴더여야 한다" >&2
+    return 1
+  fi
+  if [ ! -e "$WORK/owner" ] && [ ! -L "$WORK/owner" ]; then
+    containers=$(docker ps -aq --filter "$1") || return 1
+    networks=$(docker network ls -q --filter "$2") || return 1
+    if [ -z "$containers$networks" ]; then
+      if [ ! -e "$WORK" ]; then
+        echo "정리할 것 없음"
+        return 0
+      fi
+      # 소유 표식을 쓰기 전에 중단된 경우에는 빈 폴더만 정리한다.
+      if rmdir -- "$WORK" 2>/dev/null; then
+        echo "정리: 소유 표식이 없는 빈 검증 폴더 삭제"
+        return 0
+      fi
+    fi
+  fi
+  if [ ! -f "$WORK/owner" ] || [ -L "$WORK/owner" ] || ! read -r marker < "$WORK/owner" ||
+    [[ ! "$marker" =~ ^[0-9a-f]{32}$ ]]; then
     echo "정리 거부: $WORK 안에 유효한 실행 소유 표식이 필요하다. 이전 실행의 자원이 없음을 확인한 뒤 폴더를 옮긴다" >&2
     return 1
   fi
@@ -47,5 +67,6 @@ check_cleanup_owned() {
   containers=$(docker ps -aq --filter "$1") || return 1
   networks=$(docker network ls -q --filter "$2") || return 1
   [ -z "$containers$networks" ] || return 1
-  rm -rf -- "$WORK"
+  rm -rf -- "$WORK" || return 1
+  echo "정리: 검증 컨테이너·망·폴더 제거 완료"
 }

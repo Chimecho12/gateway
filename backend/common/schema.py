@@ -20,6 +20,7 @@ FILES = {
     "external_certificate": "external_certificate.schema.json",
     "node_evidence": "node_evidence.schema.json",  # DR-SCH-05
     "telemetry_event": "telemetry_event.schema.json",  # DR-SCH-07
+    "emitter_stats": "emitter_stats.schema.json",
     "policy_bundle": "policy_bundle.schema.json",  # DR-SCH-08
     "dlp_scope": "dlp_scope.schema.json",  # DR-SCH-09
     "verdict_codes": "verdict_codes.schema.json",  # DR-SCH-10

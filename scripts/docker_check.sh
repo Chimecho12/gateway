@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Docker Compose 실검증(단일 PC). 새 상태 폴더로 처음부터 띄워 회귀 22건·공격 15건·경로표·관리 화면을 확인하고 정리한다.
 #   provision → docker compose build → up -d --wait → 건강·하드닝 확인 → suite.sh docker(22) → attacks.sh docker(15)
-#   → path_table.sh docker(불일치 0) → control 화면(127.0.0.1:8087)·판정 기록 API(관리자 토큰) → down -v, 상태 정리
+#   → path_table.sh docker(불일치 0) → control 화면(127.0.0.1:8087)·판정 기록 API(관리자 토큰) → 검증 자원 정리
 # 사용: bash scripts/docker_check.sh            (Git Bash 또는 Linux, 비대화식)
 #       N2SF_KEEP_UP=1 bash scripts/docker_check.sh   검증 뒤 내리지 않고 남겨 둔다(화면 찍기용. 끝나면 bash scripts/docker_check.sh --down)
 # 상태는 저장소의 state/ 를 건드리지 않고 .run/docker_check/ 에 새로 만든다(N2SF_STATE_ROOT). 토큰·비밀번호·열쇠 값은 출력하지 않는다.
@@ -25,48 +25,26 @@ step() { local name="$1" rc="$2"; if [ "$rc" -eq 0 ]; then echo "[통과] $name"
 elapsed() { echo "$(( $(date +%s) - T0 ))s"; }
 source scripts/check_cleanup.sh
 
-project_ids() {
-  docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" "$@" -q
-}
-down() {
-  local ids owned marker
-  [ -s "$WORK/owner" ] || { echo "정리 거부: 실행 표식이 없다"; return 1; }
-  marker=$(cat "$WORK/owner") || return 1
-  [ -n "$marker" ] || return 1
-  export N2SF_CHECK_OWNER="$marker"
-  ids=$(project_ids) || return 1
-  owned=$(project_ids --filter "label=n2sf.check.owner=$marker") || return 1
-  if [ "$ids" != "$owned" ]; then
-    echo "정리 거부: 프로젝트에 실행 표식이 다른 컨테이너가 있다"
-    return 1
-  fi
-  $DC down >/dev/null 2>&1 || return 1
-  ids=$(project_ids) || return 1
-  if [ -n "$ids" ]; then
-    echo "정리 실패: $COMPOSE_PROJECT_NAME 컨테이너가 남았다"
-    return 1
-  fi
-  rm -rf "$WORK"
-}
+PROJECT_FILTER="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
 if [ "${1:-}" = "--down" ]; then
-  down || exit 1
-  echo "$COMPOSE_PROJECT_NAME 을 내리고 $WORK 를 지웠다"
-  exit 0
+  check_cleanup_owned "$PROJECT_FILTER" "$PROJECT_FILTER"
+  exit $?
 fi
 
 cleanup() {
   if [ "${N2SF_KEEP_UP:-0}" = "1" ]; then
     echo "N2SF_KEEP_UP=1: 띄운 채로 둔다. 화면 http://127.0.0.1:8087/ui/admin/ , 내리기: bash scripts/docker_check.sh --down"
   else
-    down || return 1
-    echo "정리: $COMPOSE_PROJECT_NAME 컨테이너 0개 남음, $WORK 삭제"
+    check_cleanup_owned "$PROJECT_FILTER" "$PROJECT_FILTER"
   fi
 }
 
 echo "=== docker_check 시작 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo "[실패] Docker 엔진에 닿지 않는다"; echo "=== docker_check 결과 fail=1"; exit 1; }
-if [ -n "$(project_ids)" ] || [ -e "$WORK" ]; then
-  echo "[실패] $COMPOSE_PROJECT_NAME 프로젝트나 검증 폴더가 이미 있다"
+containers=$(docker ps -aq --filter "$PROJECT_FILTER") || exit 1
+networks=$(docker network ls -q --filter "$PROJECT_FILTER") || exit 1
+if [ -n "$containers$networks" ] || [ -e "$WORK" ]; then
+  echo "[실패] 이전 검증 잔재: 실행을 종료한 뒤 bash scripts/docker_check.sh --down 으로 정리한다"
   echo "=== docker_check 결과 fail=1"; exit 1
 fi
 if curl -s --max-time 2 http://127.0.0.1:8087/healthz >/dev/null; then
@@ -75,9 +53,7 @@ if curl -s --max-time 2 http://127.0.0.1:8087/healthz >/dev/null; then
 fi
 mkdir -p .run
 mkdir "$WORK" || exit 1
-N2SF_CHECK_OWNER=$("$PY" -c 'import uuid; print(uuid.uuid4().hex)') || exit 1
-export N2SF_CHECK_OWNER
-printf '%s\n' "$N2SF_CHECK_OWNER" > "$WORK/owner"
+check_owner_init || exit 1
 trap 'finish_check "$?" docker_check' EXIT
 mkdir "$WORK/audit"
 

@@ -451,9 +451,15 @@ def test_ht05f_interrupted_checkpoint_recovers_and_write_latch_clears(tmp_path, 
     with VerdictStore(snapshot, key, rotate_bytes=1) as restarted:
         assert (snapshot / path.name).read_bytes() == data
         assert restarted.query() == [outs[1].record, outs[0].record]
+    checkpoint = directory / ".audit.jsonl.head"
+    marker = checkpoint.read_bytes()
+    now += interval
+    assert client.get("/healthz").json()["ok"] is False
+    assert checkpoint.read_bytes() == marker and path.read_bytes() == data
     reloads = []
 
-    def fail_reload(name):
+    def fail_reload(name, *, recover):
+        assert recover is True
         reloads.append(name)
         raise SealedError("checkpoint not yet recoverable")
 
@@ -477,6 +483,55 @@ def test_ht05f_interrupted_checkpoint_recovers_and_write_latch_clears(tmp_path, 
     store.close()
     with VerdictStore(directory, key) as reopened:
         assert reopened.query() == expected
+
+
+def test_ht05_health_rechecks_a_clean_chain_without_writing(tmp_path, monkeypatch):
+    from backend.gateway.core import records
+    from lab.services import core_app
+
+    w, outs, _ = _world_with_records(tmp_path)
+    store = w.store
+    now = 10
+    monkeypatch.setattr(records, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(core_app, "runtime", SimpleNamespace(policy=w.policy, registry=w.registry, store=store,
+                        telemetry=w.pipeline.core.telemetry, pipeline=w.pipeline.core))
+
+    def fail_rotate(_name):
+        raise OSError("write unavailable")
+
+    def audit_files():
+        return {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+
+    original = audit_files()
+    real_reload = store._reload
+    reloads = []
+
+    def observe_reload(name, *, recover):
+        reloads.append((name, recover))
+        real_reload(name, recover=recover)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "_rotate_if_needed", fail_rotate)
+            with pytest.raises(OSError):
+                store.append(outs[0].record)
+        monkeypatch.setattr(store, "_reload", observe_reload)
+        client = TestClient(core_app.app)
+        now += store._recheck_seconds / 2
+        assert client.get("/healthz").json()["ok"] is False
+        with pytest.raises(SealedError, match="재검증 대기"):
+            store.append(outs[0].record)
+        assert reloads == []
+        now += store._recheck_seconds / 2
+        health = client.get("/healthz").json()
+        assert health["ok"] is True and health["store"]["write_failed"] is False
+        assert client.get("/healthz").json()["ok"] is True
+        assert reloads == [("audit.jsonl", False)]
+        assert audit_files() == original
+        store.append(outs[0].record)
+        assert store.query()[0] == outs[0].record
+    finally:
+        store.close()
 
 
 def test_ht05g_offline_repair_cuts_only_incomplete_active_tail(tmp_path):
@@ -595,16 +650,111 @@ with VerdictStore(directory, StoreKey.generate(), repair_tail=True):
             time.sleep(0.02)
 
 
-def test_ht05k_refuses_store_from_another_lock_platform(tmp_path):
-    from backend.gateway.core.records import VerdictStoreLockError
+def test_ht05k_refuses_other_lock_platform_and_reopens_after_moving_marker(tmp_path, monkeypatch, capsys):
+    from backend.gateway.core import records, repair_records
 
-    lock_dir = tmp_path / ".verdict-store.lock"
-    lock_dir.mkdir()
-    other = lock_dir / ("posix" if os.name == "nt" else "windows")
-    other.touch()
-    with pytest.raises(VerdictStoreLockError, match="잠금 환경이 다르다"):
-        VerdictStore(tmp_path, StoreKey.generate(), repair_tail=True)
-    assert list(lock_dir.iterdir()) == [other]
+    directory = tmp_path / "audit"
+    w, _, _ = _world_with_records(directory)
+    key = w.store._key
+    expected = w.store.query()
+    w.store.close()
+    backup = tmp_path / "backup"
+    shutil.copytree(directory, backup, ignore=shutil.ignore_patterns(".verdict-store.lock"))
+    lock_dir = directory / ".verdict-store.lock"
+    own_marker, = lock_dir.iterdir()
+    other = own_marker.with_name("posix" if os.name == "nt" else "windows")
+    own_marker.rename(other)
+
+    def no_retry(_seconds):
+        pytest.fail("잠금 환경 불일치를 재시도했다")
+
+    monkeypatch.setattr(records, "time", SimpleNamespace(monotonic=time.monotonic, sleep=no_retry))
+    hint = ("core를 끄고 감사 폴더를 백업한 뒤 .verdict-store.lock 폴더를 옮기고(삭제하지 않는다) "
+            "core와 같은 환경에서 다시 연다")
+    with pytest.raises(records.VerdictStoreLockError) as denied:
+        VerdictStore(directory, key, lock_wait_seconds=5)
+    assert hint in str(denied.value)
+    key_file = tmp_path / "key.json"
+    key_file.write_text(json.dumps(key.to_record()), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["repair_records", str(directory), str(key_file)])
+    with pytest.raises(SystemExit) as repair:
+        repair_records.main()
+    assert repair.value.code == 1 and f"복구 거부: 봉인 저장소의 잠금 환경이 다르다. {hint}" in capsys.readouterr().err
+    moved = lock_dir.rename(tmp_path / "previous-lock")
+    with VerdictStore(directory, key) as reopened:
+        assert reopened.query() == expected
+    assert (moved / other.name).exists() and own_marker.exists()
+    assert all((directory / file.name).read_bytes() == file.read_bytes() for file in backup.iterdir())
+
+
+def test_ht05_core_waits_for_busy_lock_and_repair_refuses_immediately(tmp_path, monkeypatch, capsys):
+    from backend.gateway.core import records, repair_records
+    from lab.services import core_app
+
+    state = tmp_path / "state"
+    provision(ROOT / "lab" / "datasets", state)
+    audit = tmp_path / "audit"
+    audit.mkdir()
+    ready = tmp_path / "ready"
+    release = tmp_path / "release"
+    holder = """
+import sys
+import time
+from pathlib import Path
+from backend.common.filelock import close_exclusive_directory_lock, open_exclusive_directory_lock
+
+audit, ready, release = map(Path, sys.argv[1:])
+handle = open_exclusive_directory_lock(audit / '.verdict-store.lock')
+try:
+    ready.touch()
+    while not release.exists():
+        time.sleep(0.02)
+    time.sleep(1)
+finally:
+    close_exclusive_directory_lock(handle)
+"""
+    child = subprocess.Popen([sys.executable, "-c", holder, str(audit), str(ready), str(release)])
+    monkeypatch.setattr(config, "STATE_DIR", state / "core")
+    monkeypatch.setattr(config, "AUDIT_DIR", audit)
+    monkeypatch.setattr(config, "STORE_LOCK_WAIT_SECONDS", "0.2")
+    try:
+        deadline = time.monotonic() + 15
+        while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.is_file(), "child did not acquire the store lock"
+        started = time.monotonic()
+        with pytest.raises(records.VerdictStoreLockError, match="사용 중"), TestClient(core_app.app):
+            pytest.fail("core가 사용 중인 저장소를 열었다")
+        assert time.monotonic() - started >= 0.2 and child.poll() is None
+
+        def no_retry(_seconds):
+            pytest.fail("복구 도구가 사용 중인 잠금을 재시도했다")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(records, "time", SimpleNamespace(monotonic=time.monotonic, sleep=no_retry))
+            patch.setattr(sys, "argv", ["repair_records", str(audit), str(state / "core" / "keys" / "store_key.json")])
+            with pytest.raises(SystemExit) as repair:
+                repair_records.main()
+        assert repair.value.code == 1 and "복구 거부: 봉인 저장소가 사용 중이다" in capsys.readouterr().err
+
+        real_open = records.open_exclusive_directory_lock
+
+        def release_after_contention(lock_dir):
+            try:
+                return real_open(lock_dir)
+            except records.FileLockBusy:
+                release.touch()
+                raise
+
+        monkeypatch.setattr(config, "STORE_LOCK_WAIT_SECONDS", "5")
+        monkeypatch.setattr(records, "open_exclusive_directory_lock", release_after_contention)
+        with TestClient(core_app.app) as client:
+            assert client.get("/healthz").json()["ok"] is True
+        assert release.exists() and child.wait(timeout=10) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
 
 
 # HT06 재시작 뒤 재전송 -------------------------------------------------------------

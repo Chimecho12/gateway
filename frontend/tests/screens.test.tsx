@@ -54,7 +54,9 @@ describe("OHTTP 상태", () => {
     expect(screen.getAllByText(/큐 가득 참 2/).length).toBeGreaterThan(0);
     expect((await screen.findByTestId("receiver-rejected")).textContent).toMatch(/재전송 1/);
     const coreRow = screen.getByText("core", { exact: true }).closest("tr")!;
-    expect(within(coreRow).getAllByRole("cell").at(-1)?.textContent).toBe("1");
+    expect(within(coreRow).getAllByRole("cell").at(-2)?.textContent).toBe("1");
+    expect(screen.getByRole("columnheader", { name: "봉인 저장소 쓰기 실패" })).toBeTruthy();
+    expect(within(coreRow).getByRole("cell", { name: "있음" })).toBeTruthy();
   });
 });
 

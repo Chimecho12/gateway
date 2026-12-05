@@ -48,8 +48,7 @@ pm() {
   [ "$i" -eq "${#targets[@]}" ] && [ "$bad" -eq 0 ]; step "$name" $?
 }
 cleanup() {
-  check_cleanup_owned "$CONTAINER_FILTER" "$NETWORK_FILTER" || return 1
-  echo "정리: n2sf-sim 컨테이너 0개·망 0개 남음, $WORK 삭제"
+  check_cleanup_owned "$CONTAINER_FILTER" "$NETWORK_FILTER"
 }
 if [ "${1:-}" = "--down" ]; then
   cleanup

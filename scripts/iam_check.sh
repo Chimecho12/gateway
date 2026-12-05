@@ -28,8 +28,7 @@ source scripts/check_cleanup.sh
 PROJECT_FILTER="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
 cleanup() {
   unset N2SF_TOKEN N2SF_TOKEN_EXPERIMENTER N2SF_TOKEN_ADMIN N2SF_TOKEN_ADMIN_AUTHOR
-  check_cleanup_owned "$PROJECT_FILTER" "$PROJECT_FILTER" || return 1
-  echo "정리: $COMPOSE_PROJECT_NAME 컨테이너 0개·망 0개 남음, $WORK 삭제"
+  check_cleanup_owned "$PROJECT_FILTER" "$PROJECT_FILTER"
 }
 if [ "${1:-}" = "--down" ]; then
   cleanup

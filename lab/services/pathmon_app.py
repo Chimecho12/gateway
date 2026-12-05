@@ -16,7 +16,7 @@ core·egress 의 텔레메트리 이벤트 v2 를 받아 집계하고 위험 규
   GET  /v1/actions                 자동 동작 기록(닫는 방향만)과 제안(여는 방향, 미적용)
   GET  /v1/alerts                  규칙 발화 기록(요청 참조값·코드·정책 버전, PC01 은 사용자 참조값별 창마다 한 번과 묶인 건수)
   GET  /v1/delivery                텔레메트리 전달 상태: core·egress 발행기의 사유별 버림 건수, 바로 보낸 정지 이벤트 수,
-                                   pathmon 의 사유별 거부 건수와 재전송 장부 상태(R2-M2)
+                                   core의 PC02 미완료 수와 봉인 저장소 쓰기 실패 여부, pathmon의 거부 건수와 재전송 장부 상태
   GET  /v1/pathmon/...             위 읽기 API 의 별칭(control 중계와 같은 경로, 경로 관제 화면용)
   GET  /ui/pathctl/                경로 관제 화면(frontend/dist 정적 파일, N2SF_UI_DIR). 관리 대시보드는 내지 않는다.
   GET  /healthz
@@ -158,11 +158,13 @@ async def _emitter_stats(base: str, *, core: bool = False) -> dict | None:
         return None
     keep = ("url_set", "queued", "dropped", "dropped_by_reason", "urgent_sent", "invalid")
     stats = {k: tel.get(k) for k in keep}
-    pc02 = health.get("pc02") if core else None
-    if isinstance(pc02, dict):
-        pending = pc02.get("pending")
-        if type(pending) is int:
-            stats["pc02_pending"] = pending
+    if core:
+        pc02 = health.get("pc02")
+        if isinstance(pc02, dict) and type(pc02.get("pending")) is int:
+            stats["pc02_pending"] = pc02["pending"]
+        store = health.get("store")
+        if isinstance(store, dict) and isinstance(store.get("write_failed"), bool):
+            stats["store_write_failed"] = store["write_failed"]
     return stats
 
 

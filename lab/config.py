@@ -9,6 +9,7 @@ from backend.common.policy_live import STATUS_FILE
 STATE_DIR = Path(os.environ.get("N2SF_STATE", "/state"))
 AUDIT_DIR = Path(os.environ.get("N2SF_AUDIT_DIR", "/data/audit"))
 STORE_RECHECK_SECONDS = os.environ.get("N2SF_STORE_RECHECK_SECONDS")
+STORE_LOCK_WAIT_SECONDS = os.environ.get("N2SF_STORE_LOCK_WAIT_SECONDS", "5")
 CORE_URL = os.environ.get("N2SF_CORE_URL", "http://gateway_core:8080")
 EGRESS_URL = os.environ.get("N2SF_EGRESS_URL", "http://gateway_egress:8081")
 RELAY_URL = os.environ.get("N2SF_RELAY_URL", "http://relay:8082")

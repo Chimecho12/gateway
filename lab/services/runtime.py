@@ -126,7 +126,8 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
     egress_key = load_egress_key(state)
     interval = config.STORE_RECHECK_SECONDS
     store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR, load_store_key(state),
-                         recheck_seconds=RECHECK_SECONDS if interval is None else float(interval))
+                         recheck_seconds=RECHECK_SECONDS if interval is None else float(interval),
+                         lock_wait_seconds=float(config.STORE_LOCK_WAIT_SECONDS))
     try:
         pipeline = GatewayPipeline(
             catalog=catalog,
