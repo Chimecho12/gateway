@@ -56,11 +56,22 @@ r2-dev-a·b·c 에서 열쇠 파일(기관 공용 경계 키, 저장소 봉인 �
 
 기존 정책 상태를 이어 쓰는 배포에서는 서비스가 중지된 동안 `state/policy_live/policy_status.json`을 `state/policy_status/policy_status.json`으로 옮기고 재개 검증 키와 서비스 런타임 표식을 함께 보존한다. 컨테이너의 `/policy`는 읽기 전용이고 `/data/policy-status`는 정지·재개 기록용이다. 호스트에서 직접 띄울 때도 `N2SF_POLICY_LIVE_DIR`과 `N2SF_POLICY_STATUS_DIR`을 따로 지정한다.
 
-봉인 저장소의 마지막 표식 뒤 완전한 행 한 개는 기동 시 순번·직전 해시·AEAD 검증을 통과하면 자동으로 반영된다. 쓰다 끊긴 끝줄이 있으면 core를 정지하고 저장소 전체를 백업한 뒤 호스트에서 다음 명령을 실행한다. `S_STORE`를 바꾸었다면 첫 경로를 해당 폴더로 지정한다. 명령이 성공한 뒤 core를 시작해 `/healthz`의 `store.write_failed`를 확인한다. 사슬 중간이 변조되었거나 행이 누락되면 검증된 백업을 확인한다.
+봉인 저장소의 마지막 표식 뒤 완전한 행 한 개는 기동 시 순번·직전 해시·AEAD 검증을 통과하면 자동으로 반영된다. 쓰다 끊긴 끝줄이 있으면 core를 정지하고 저장소 전체를 백업한 뒤 다음 복구 방법 중 하나를 실행한다. 호스트 명령의 첫 경로는 `S_STORE`에 맞춘다. 서비스 이미지는 같은 Compose 프로젝트의 감사 볼륨과 열쇠 마운트를 사용한다. core와 복구 도구는 같은 폴더를 동시에 열 수 없다. 사슬 중간이 변조되었거나 행이 누락되면 검증된 백업을 확인한다.
 
 ```sh
+docker compose stop gateway_core
+# core와 같은 파일 잠금을 사용하는 Linux 호스트에 파이썬 환경이 있는 경우
 python -m backend.gateway.core.repair_records ./secure/sealed_audit ./state/core/keys/store_key.json
+# 서비스 이미지로 복구하는 경우
+MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -T gateway_core \
+  python -m backend.gateway.core.repair_records /data/audit /state/keys/store_key.json
+# 복구가 성공한 경우
+docker compose start gateway_core
 ```
+
+Windows Docker Desktop에서는 서비스 이미지로 복구한다. 봉인 저장소의 잠금 폴더는 첫 개방 시 파일 잠금 환경을 기록한다. 같은 환경에서는 프로세스가 종료되면 다시 열 수 있다. Windows와 Linux 사이의 저장소 이관은 core를 중지하고 백업한 뒤 봉인 파일과 숨김 사슬 표식을 새 경로에 복사해 진행한다.
+
+`/healthz`의 `ok`를 확인한다. 쓰기 실패 래치나 미완료 PC02 정지가 남으면 `ok=false`이며 Compose도 비정상으로 표시한다. 쓰기 재검증의 최소 간격은 `N2SF_STORE_RECHECK_SECONDS`로 설정한다(기본 5초).
 
 Keycloak의 개발 모드, 내장 DB, 공개 클라이언트의 직접 비밀번호 발급은 `iam` 실습 설정이다. 운영 발급자의 서명 키 지문은 독립 경로로 받아 고정한다. 검증 스크립트는 지정된 지문을 대조하고 다른 지문을 주면 같은 서명 토큰이 거부되는지 확인한다.
 5. 전환을 확인하고 조직의 보존 절차에 따라 `state_old/`와 이전 감사 저장소를 보관한다. 예전 감사 파일을 읽는 동안에는 이전 봉인 열쇠가 필요하다.
@@ -93,5 +104,7 @@ bash scripts/docker_check.sh  # 단일 PC Docker 실검증(22·15·경로표·�
 bash scripts/iam_check.sh     # Keycloak 실검증(--profile iam)
 bash scripts/multivm_sim.sh   # 다중 VM 모의
 ```
+
+중단된 Keycloak 또는 다중 VM 검증은 실행을 종료한 뒤 각각 `bash scripts/iam_check.sh --down`, `bash scripts/multivm_sim.sh --down`으로 정리한다. 각 명령은 실행 소유 표식이 일치하는 컨테이너와 망을 정리한다.
 
 `check.sh` 는 `single-vm`, `single-vm+iam`, `single-vm+ops`, `single-vm+gpt2`, `gw`, `term`, `relay`, `node`, `node+gpt2`, `gw+sim`, `term+sim`, `relay+sim`, `node+sim`, `sim-guard` 가 모두 `정상` 이고, VM 별 서비스가 gw(control dlp gateway_core gateway_egress keycloak node_int pathmon), term(terminal), relay(relay), node(node) 로 나와야 한다.

@@ -16,9 +16,11 @@ JSON Lines 로 덧붙이고, 발급한 내부 확인서도 같은 곳에 둔다.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
+import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -26,7 +28,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from backend.common.canonical import hash_obj, sha256_hex
-from backend.common.filelock import atomic_write, sync_directory
+from backend.common.filelock import (
+    FileLockBusy,
+    FileLockPlatformError,
+    atomic_write,
+    close_exclusive_directory_lock,
+    open_exclusive_directory_lock,
+    sync_directory,
+)
 from backend.common.schema import check as schema_check
 from backend.common.sealed import STORE_VERSION, SealedError, StoreKey, open_row, seal
 
@@ -36,6 +45,7 @@ COMMITMENT_SALTS_FILE = "commitment_salts.jsonl"
 KINDS = {VERDICTS_FILE: "verdict", CERTIFICATES_FILE: "certificate", COMMITMENT_SALTS_FILE: "commitment-salt"}
 MAX_LIST = 200
 ROTATE_BYTES = 4 * 1024 * 1024
+RECHECK_SECONDS = 5.0
 GENESIS = "0" * 64
 _opening_reads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sealed-opening")
 
@@ -68,11 +78,17 @@ def _entry(record: dict, location: RowLocation | None = None) -> IndexEntry:
                       record.get("dest_id"), record.get("path_mode"), location)
 
 
+class VerdictStoreLockError(SealedError):
+    """봉인 저장소의 배타 잠금을 잡을 수 없다."""
+
+
 class VerdictStore:
     def __init__(self, directory: Path | None = None, key: StoreKey | None = None, keep_in_memory: int = 1000,
-                 rotate_bytes: int = ROTATE_BYTES, *, repair_tail: bool = False) -> None:
+                 rotate_bytes: int = ROTATE_BYTES, *, repair_tail: bool = False, recheck_seconds: float = RECHECK_SECONDS) -> None:
         if directory is not None and key is None:
             raise ValueError("디스크 저장소에는 저장소 열쇠가 필요하다(keys/store_key.json)")
+        if not math.isfinite(recheck_seconds) or recheck_seconds <= 0:
+            raise ValueError("저장소 재검증 간격은 유한한 양수여야 한다")
         self._dir = directory
         self._key = key
         self._rotate = rotate_bytes
@@ -85,12 +101,42 @@ class VerdictStore:
         self._active_numbers = dict.fromkeys(KINDS, 1)
         self._pending: dict[str, tuple[RowLocation, RowLocation] | tuple[dict, str]] = {}
         self._failed_write: str | None = None
+        self._recheck_seconds = recheck_seconds
+        self._retry_after = 0.0
+        self._directory_lock = None
         if directory is not None:
             directory.mkdir(parents=True, exist_ok=True)
-            if repair_tail:
-                self._repair_tails()
-            for name in KINDS:
-                self._reload(name)
+            try:
+                self._directory_lock = open_exclusive_directory_lock(directory / ".verdict-store.lock")
+            except FileLockBusy:
+                raise VerdictStoreLockError("봉인 저장소가 사용 중이다. core 또는 복구 도구를 먼저 종료한다") from None
+            except FileLockPlatformError:
+                raise VerdictStoreLockError("봉인 저장소의 잠금 환경이 다르다. core와 같은 환경에서 복구한다") from None
+            try:
+                if repair_tail:
+                    self._repair_tails()
+                for name in KINDS:
+                    self._reload(name)
+            except BaseException:
+                self.close()
+                raise
+
+    def __enter__(self) -> VerdictStore:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            handle = self._directory_lock
+            if handle is not None:
+                self._directory_lock = None
+                close_exclusive_directory_lock(handle)
+
+    def _require_open(self) -> None:
+        if self._directory_lock is None:
+            raise SealedError("봉인 저장소가 닫혀 있다")
 
     def _repair_tails(self) -> None:
         cuts: list[tuple[Path, int]] = []
@@ -116,6 +162,7 @@ class VerdictStore:
 
     def _segments(self, name: str) -> list[Path]:
         assert self._dir is not None
+        self._require_open()
         stem = name[: -len(".jsonl")]
         pattern = re.compile(rf"^{re.escape(stem)}-(\d{{6}})\.jsonl$")
         rotated = sorted((p for p in self._dir.iterdir() if pattern.match(p.name)), key=lambda p: p.name)
@@ -146,9 +193,15 @@ class VerdictStore:
     def _append(self, name: str, obj: dict) -> RowLocation | None:
         if self._dir is None:
             return None
+        self._require_open()
         assert self._key is not None
         if self._failed_write is not None:
-            self._reload(self._failed_write)
+            if time.monotonic() < self._retry_after:
+                raise SealedError("봉인 저장소 쓰기 실패 후 재검증 대기 중이다")
+            try:
+                self._reload(self._failed_write)
+            finally:
+                self._retry_after = time.monotonic() + self._recheck_seconds
         count, prev = self._heads[name]
         row = seal(self._key, KINDS[name], obj, seq=count + 1, prev=prev)
         line = (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8")
@@ -165,6 +218,7 @@ class VerdictStore:
             self._write_head(name, count + 1, digest)
         except OSError:
             self._failed_write = name
+            self._retry_after = time.monotonic() + self._recheck_seconds
             raise
         self._failed_write = None
         self._heads[name] = count + 1, digest
@@ -240,6 +294,7 @@ class VerdictStore:
 
     def _read(self, name: str, location: RowLocation) -> dict:
         assert self._dir is not None
+        self._require_open()
         path = self._dir / name if location.segment == self._active_numbers[name] else self._rotated(name, location.segment)
         with path.open("rb") as f:
             f.seek(location.offset)
@@ -354,10 +409,10 @@ class VerdictStore:
     def stats(self) -> dict:
         try:
             segments = len(self._segments(VERDICTS_FILE)) if self._dir else 0
-        except OSError:
+        except (OSError, SealedError):
             segments = None
         return {"indexed": len(self._index), "segments": segments,
-                "sealed": self._key.kid if self._key else None, "write_failed": self.write_failed}
+                "sealed": STORE_VERSION if self._key else None, "write_failed": self.write_failed}
 
     @property
     def write_failed(self) -> bool:

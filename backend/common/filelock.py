@@ -1,6 +1,7 @@
-"""여러 프로세스가 함께 쓰는 작은 상태 파일의 잠금과 원자적 교체.
+"""프로세스 간 파일 잠금과 원자적 교체.
 
-잠금 파일에는 소유 표식(무작위 토큰·PID·호스트·시각)을 쓴다.
+open_exclusive_directory_lock 은 운영체제가 보유하는 배타 잠금을 파일 핸들에 연결한다.
+작은 상태 파일에 쓰는 FileLock 은 잠금 파일에 소유 표식(무작위 토큰·PID·호스트·시각)을 쓴다.
   - 잠금을 오래(stale 초) 놓지 않은 소유자가 있으면 기다리던 쪽이 회수한다. 회수는 잠금 파일을 이름을 바꿔 치운 뒤
     다시 만드는 방식이라 두 대기자가 함께 회수해도 한쪽만 이긴다.
   - 회수당한 느린 소유자는 교체 직전에 still_held() 로 자기 토큰이 잠금 파일에 남아 있는지 확인하고, 아니면
@@ -10,14 +11,73 @@
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
 import socket
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import BinaryIO, Callable, Iterator
+
+
+class FileLockBusy(OSError):
+    """다른 프로세스가 배타 잠금을 보유한다."""
+
+
+class FileLockPlatformError(OSError):
+    """다른 운영체제의 파일 잠금을 공유할 수 없다."""
+
+
+def open_exclusive_directory_lock(lock_dir: Path) -> BinaryIO:
+    """같은 잠금 환경에서 파일이 열려 있는 동안 배타 잠금을 유지한다."""
+    platform = "windows" if os.name == "nt" else "posix"
+    # Docker Desktop의 공유 마운트는 Windows와 Linux의 파일 잠금을 서로 전달하지 않는다.
+    # 표식이 든 디렉터리를 한 번에 게시해 최초 개방이 겹치거나 도중에 중단되어도 빈 표식이 남지 않는다.
+    if not lock_dir.exists():
+        with tempfile.TemporaryDirectory(dir=lock_dir.parent, prefix=".lock-") as temporary:
+            prepared = Path(temporary) / lock_dir.name
+            prepared.mkdir()
+            (prepared / platform).touch()
+            try:
+                prepared.rename(lock_dir)
+            except OSError:
+                if not lock_dir.is_dir():
+                    raise
+    path = lock_dir / platform
+    if not path.is_file():
+        raise FileLockPlatformError("저장소의 파일 잠금 환경이 다르다")
+    handle = path.open("r+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException as exc:
+        handle.close()
+        if isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EAGAIN):
+            raise FileLockBusy("배타 잠금이 사용 중이다") from None
+        raise
+    # 파일을 지우면 다른 프로세스가 같은 이름의 새 파일을 잠글 수 있다.
+    return handle
+
+
+def close_exclusive_directory_lock(handle: BinaryIO) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    finally:
+        handle.close()
 
 
 class LockLost(RuntimeError):

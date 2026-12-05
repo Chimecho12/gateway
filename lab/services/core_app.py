@@ -52,7 +52,11 @@ async def lifespan(app: FastAPI):
     global runtime
     config.AUDIT_DIR.mkdir(parents=True, exist_ok=True)
     runtime = build_core(config.STATE_DIR, config.AUDIT_DIR)
-    yield
+    try:
+        yield
+    finally:
+        runtime.store.close()
+        runtime = None
 
 
 app = make_app("gateway-core", lifespan=lifespan)
@@ -89,15 +93,17 @@ async def healthz():
         policy = await asyncio.to_thread(runtime.policy.current)
     except (OSError, ValueError, PolicyError):
         policy = None
+    store = runtime.store.stats()
+    pc02 = runtime.policy.suspension_stats()
     return {
-        "ok": policy is not None,
+        "ok": policy is not None and not store["write_failed"] and pc02["pending"] == 0,
         "policy_version": policy.policy_version if policy is not None else None,
         "scope_version": policy.scope_version if policy is not None else None,
         "registry_snapshot": runtime.registry.snapshot_hash[:16],
         "schemas": schema_versions(),
         "telemetry": runtime.telemetry.stats(),
-        "store": runtime.store.stats(),
-        "pc02": runtime.policy.suspension_stats(),
+        "store": store,
+        "pc02": pc02,
         "import_nonces": runtime.pipeline.importer.nonces.stats(),
     }
 

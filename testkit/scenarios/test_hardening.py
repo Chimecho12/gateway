@@ -338,8 +338,9 @@ def test_ht05_store_files_hold_no_plaintext_and_need_the_key(tmp_path):
         row = json.loads(line)
         assert set(row) == {"store_version", "kid", "n", "c", "seq", "prev"} and row["store_version"] == "3"
     # 열쇠가 있으면 다시 열어 색인한다
-    again = VerdictStore(tmp_path, key)
-    assert again.get(refs[0])["request_ref"] == refs[0] and len(again.query(limit=10)) == 3
+    w.store.close()
+    with VerdictStore(tmp_path, key) as again:
+        assert again.get(refs[0])["request_ref"] == refs[0] and len(again.query(limit=10)) == 3
     # 열쇠가 없거나 다르면 열지 못한다(기동하지 않는다)
     with pytest.raises(ValueError):
         VerdictStore(tmp_path, None)
@@ -369,8 +370,9 @@ def test_ht05b_legacy_rows_stay_readable_and_new_rows_are_chained(tmp_path, lega
     store.append(outs[1].record)
     lines = (legacy / "audit.jsonl").read_text(encoding="utf-8").splitlines()
     assert json.loads(lines[0]) == row and json.loads(lines[1])["store_version"] == "3"
-    reopened = VerdictStore(legacy, key)
-    assert [r["request_ref"] for r in reopened.query(limit=5)] == [outs[1].record["request_ref"], record["request_ref"]]
+    store.close()
+    with VerdictStore(legacy, key) as reopened:
+        assert [r["request_ref"] for r in reopened.query(limit=5)] == [outs[1].record["request_ref"], record["request_ref"]]
 
 
 def test_ht05c_index_reads_only_picked_lines_and_rotates_by_size(tmp_path, monkeypatch):
@@ -388,13 +390,15 @@ def test_ht05c_index_reads_only_picked_lines_and_rotates_by_size(tmp_path, monke
     monkeypatch.setattr(records_mod, "open_row", lambda *a: opened.append(1) or real_open(*a))
     assert store.query(limit=1)[0]["request_ref"] == outs[-1].record["request_ref"] and len(opened) == 1
     assert store.get(outs[0].record["request_ref"])["request_ref"] == outs[0].record["request_ref"] and len(opened) == 2
-    reopened = VerdictStore(tmp_path / "rot", key, rotate_bytes=1)
-    assert reopened.stats()["indexed"] == 3 and reopened.stats()["segments"] == 3
+    store.close()
+    with VerdictStore(tmp_path / "rot", key, rotate_bytes=1) as reopened:
+        assert reopened.stats()["indexed"] == 3 and reopened.stats()["segments"] == 3
 
 
 def test_ht05d_truncated_or_tampered_line_refuses(tmp_path):
     w, outs, _ = _world_with_records(tmp_path)
     key = w.store._key
+    w.store.close()
     path = tmp_path / "audit.jsonl"
     path.write_text(path.read_text(encoding="utf-8") + '{"store_version":"2","kid":', encoding="utf-8")
     with pytest.raises(SealedError):
@@ -411,11 +415,19 @@ def test_ht05d_truncated_or_tampered_line_refuses(tmp_path):
 
 def test_ht05f_interrupted_checkpoint_recovers_and_write_latch_clears(tmp_path, monkeypatch):
     from backend.gateway.core import records
+    from lab.services import core_app
 
     w, outs, _ = _world_with_records(tmp_path / "src")
     directory = tmp_path / "interrupted"
     key = StoreKey.generate()
-    store = VerdictStore(directory, key, rotate_bytes=1)
+    interval = 2
+    now = 10
+    monkeypatch.setattr(records, "time", SimpleNamespace(monotonic=lambda: now))
+    store = VerdictStore(directory, key, rotate_bytes=1, recheck_seconds=interval)
+    monkeypatch.setattr(core_app, "runtime", SimpleNamespace(policy=w.policy, registry=w.registry, store=store,
+                        telemetry=w.pipeline.core.telemetry, pipeline=w.pipeline.core))
+    client = TestClient(core_app.app)
+    assert client.get("/healthz").json()["ok"]
     real_write = records.atomic_write
 
     def interrupted(path, data, **kwargs):
@@ -431,18 +443,45 @@ def test_ht05f_interrupted_checkpoint_recovers_and_write_latch_clears(tmp_path, 
     path = directory / "audit.jsonl"
     data = path.read_bytes()
     assert store.stats()["write_failed"]
+    health = client.get("/healthz").json()
+    assert health["ok"] is False and health["store"]["write_failed"] is True
+    assert key.kid not in json.dumps(health)
     snapshot = tmp_path / "snapshot"
-    shutil.copytree(directory, snapshot)
-    restarted = VerdictStore(snapshot, key, rotate_bytes=1)
-    assert (snapshot / path.name).read_bytes() == data
-    assert restarted.query() == [outs[1].record, outs[0].record]
+    shutil.copytree(directory, snapshot, ignore=shutil.ignore_patterns(".verdict-store.lock"))
+    with VerdictStore(snapshot, key, rotate_bytes=1) as restarted:
+        assert (snapshot / path.name).read_bytes() == data
+        assert restarted.query() == [outs[1].record, outs[0].record]
+    reloads = []
+
+    def fail_reload(name):
+        reloads.append(name)
+        raise SealedError("checkpoint not yet recoverable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_reload", fail_reload)
+        with pytest.raises(SealedError, match="재검증 대기"):
+            store.append(outs[2].record)
+        assert reloads == []
+        now += interval
+        with pytest.raises(SealedError, match="not yet recoverable"):
+            store.append(outs[2].record)
+        with pytest.raises(SealedError, match="재검증 대기"):
+            store.append(outs[2].record)
+        assert reloads == ["audit.jsonl"]
+    now += interval
     store.append(outs[2].record)
     assert not store.stats()["write_failed"]
-    assert store.query() == [o.record for o in reversed(outs)]
-    assert VerdictStore(directory, key).query() == store.query()
+    assert client.get("/healthz").json()["ok"] is True
+    expected = [o.record for o in reversed(outs)]
+    assert store.query() == expected
+    store.close()
+    with VerdictStore(directory, key) as reopened:
+        assert reopened.query() == expected
 
 
 def test_ht05g_offline_repair_cuts_only_incomplete_active_tail(tmp_path):
+    from backend.gateway.core.records import VerdictStoreLockError
+
     w, _, _ = _world_with_records(tmp_path / "store")
     directory = tmp_path / "store"
     key_file = tmp_path / "key.json"
@@ -451,9 +490,16 @@ def test_ht05g_offline_repair_cuts_only_incomplete_active_tail(tmp_path):
     original = audit.read_bytes()
     checkpoint = directory / ".audit.jsonl.head"
     marker = checkpoint.read_bytes()
+    expected = w.store.query()
     command = [sys.executable, "-m", "backend.gateway.core.repair_records", str(directory), str(key_file)]
     suffix = b'{"store_version":"3",'
     audit.write_bytes(original + suffix)
+    with pytest.raises(VerdictStoreLockError, match="사용 중"):
+        VerdictStore(directory, w.store._key)
+    denied = subprocess.run(command, capture_output=True, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert denied.returncode == 1 and "봉인 저장소가 사용 중" in denied.stderr.decode("utf-8")
+    assert audit.read_bytes() == original + suffix and checkpoint.read_bytes() == marker
+    w.store.close()
     with pytest.raises(SealedError):
         VerdictStore(directory, w.store._key)
     certs = directory / "certificates.jsonl"
@@ -464,7 +510,8 @@ def test_ht05g_offline_repair_cuts_only_incomplete_active_tail(tmp_path):
     certs.write_bytes(saved)
     assert subprocess.run(command, capture_output=True).returncode == 0
     assert audit.read_bytes() == original and checkpoint.read_bytes() == marker
-    assert VerdictStore(directory, w.store._key).query() == w.store.query()
+    with VerdictStore(directory, w.store._key) as reopened:
+        assert reopened.query() == expected
     audit.write_bytes(original.rstrip(b"\n"))
     assert subprocess.run(command, capture_output=True).returncode == 1
 
@@ -478,6 +525,7 @@ def test_ht05h_refuses_more_than_one_unmarked_row(tmp_path):
     old_marker = path.read_bytes()
     for out in outs[1:]:
         store.append(out.record)
+    store.close()
     path.write_bytes(old_marker)
     with pytest.raises(SealedError):
         VerdictStore(directory, w.store._key)
@@ -486,11 +534,77 @@ def test_ht05h_refuses_more_than_one_unmarked_row(tmp_path):
 @pytest.mark.parametrize("order", [(0, 2), (1, 0, 2), (0, 1), ()])
 def test_ht05e_detects_removed_or_reordered_rows(tmp_path, order):
     w, _, _ = _world_with_records(tmp_path)
+    w.store.close()
     path = tmp_path / "certificates.jsonl"
     rows = path.read_bytes().splitlines(keepends=True)
     path.write_bytes(b"".join(rows[i] for i in order))
     with pytest.raises(SealedError):
         VerdictStore(tmp_path, w.store._key)
+
+
+def test_ht05i_closed_store_releases_lock_and_cannot_write(tmp_path):
+    from backend.gateway.core.records import VerdictStoreLockError
+
+    key = StoreKey.generate()
+    with VerdictStore(tmp_path, key) as first:
+        with pytest.raises(VerdictStoreLockError, match="사용 중"):
+            VerdictStore(tmp_path, key, repair_tail=True)
+    with VerdictStore(tmp_path, key):
+        with pytest.raises(SealedError, match="닫혀 있다"):
+            first.store_certificate({})
+
+
+def test_ht05j_process_kill_releases_repair_lock(tmp_path):
+    from backend.gateway.core.records import VerdictStoreLockError
+
+    ready = tmp_path / "ready"
+    holder = """
+import sys
+import time
+from pathlib import Path
+from backend.common.sealed import StoreKey
+from backend.gateway.core.records import VerdictStore
+
+directory, ready = map(Path, sys.argv[1:])
+with VerdictStore(directory, StoreKey.generate(), repair_tail=True):
+    ready.touch()
+    time.sleep(60)
+"""
+    child = subprocess.Popen([sys.executable, "-c", holder, str(tmp_path), str(ready)])
+    key = StoreKey.generate()
+    try:
+        deadline = time.monotonic() + 15
+        while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.is_file(), "child did not acquire the store lock"
+        with pytest.raises(VerdictStoreLockError, match="사용 중"):
+            VerdictStore(tmp_path, key)
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+    # Windows는 프로세스 종료 통지 뒤 잠긴 파일 범위를 정리할 수 있다.
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            with VerdictStore(tmp_path, key) as reopened:
+                assert reopened.query() == []
+            break
+        except VerdictStoreLockError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def test_ht05k_refuses_store_from_another_lock_platform(tmp_path):
+    from backend.gateway.core.records import VerdictStoreLockError
+
+    lock_dir = tmp_path / ".verdict-store.lock"
+    lock_dir.mkdir()
+    other = lock_dir / ("posix" if os.name == "nt" else "windows")
+    other.touch()
+    with pytest.raises(VerdictStoreLockError, match="잠금 환경이 다르다"):
+        VerdictStore(tmp_path, StoreKey.generate(), repair_tail=True)
+    assert list(lock_dir.iterdir()) == [other]
 
 
 # HT06 재시작 뒤 재전송 -------------------------------------------------------------
@@ -802,12 +916,14 @@ def test_ht10d_failed_pc02_persists_until_new_signed_resume(tmp_path, monkeypatc
     assert w.policy.current().status_of("ext-ai") == restarted.current().status_of("ext-ai") == "suspended"
     monkeypatch.setattr(core_app, "runtime", SimpleNamespace(policy=restarted, registry=w.registry,
                         telemetry=w.pipeline.core.telemetry, store=w.store, pipeline=w.pipeline.core))
-    assert TestClient(core_app.app).get("/healthz").json()["pc02"] == {"pending": 1}
+    health = TestClient(core_app.app).get("/healthz").json()
+    assert health["pc02"] == {"pending": 1} and health["ok"] is False
     resume(w.policy_key)
     assert restarted.current().status_of("ext-ai") == "suspended"
     resume(w.resume_key)
     assert w.policy.current().status_of("ext-ai") == restarted.current().status_of("ext-ai") == "active"
-    assert TestClient(core_app.app).get("/healthz").json()["pc02"] == {"pending": 0}
+    health = TestClient(core_app.app).get("/healthz").json()
+    assert health["pc02"] == {"pending": 0} and health["ok"] is True
 
 
 def test_ht10e_record_has_certificate_after_projection_failure(tmp_path, monkeypatch):

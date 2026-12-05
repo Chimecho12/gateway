@@ -9,6 +9,7 @@
 name: n2sf-sim-guard
 
 x-net: &net
+  labels: {n2sf.check.owner: "${N2SF_CHECK_OWNER:-}"}
   image: n2sf-nettools:local
   build: {context: ../../.., dockerfile: deploy/vm/sim/Dockerfile.nettools}
   command: ["sleep", "infinity"]

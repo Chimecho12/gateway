@@ -8,6 +8,7 @@ from backend.common.policy_live import STATUS_FILE
 
 STATE_DIR = Path(os.environ.get("N2SF_STATE", "/state"))
 AUDIT_DIR = Path(os.environ.get("N2SF_AUDIT_DIR", "/data/audit"))
+STORE_RECHECK_SECONDS = os.environ.get("N2SF_STORE_RECHECK_SECONDS")
 CORE_URL = os.environ.get("N2SF_CORE_URL", "http://gateway_core:8080")
 EGRESS_URL = os.environ.get("N2SF_EGRESS_URL", "http://gateway_egress:8081")
 RELAY_URL = os.environ.get("N2SF_RELAY_URL", "http://relay:8082")
@@ -62,7 +63,8 @@ def policy_status_path(fallback_state: Path | None) -> Path | None:
         if POLICY_LIVE_DIR:
             legacy = Path(POLICY_LIVE_DIR) / STATUS_FILE
             if legacy != path and legacy.exists():
-                raise ValueError("종전 정책 묶음 폴더의 상태 파일을 정지 상태 폴더로 옮겨야 한다")
+                raise ValueError("종전 정책 묶음의 상태 파일을 옮겨야 한다. 로컬에서는 서비스를 끄고 "
+                                 "state/policy_live/policy_status.json을 state/policy_status/로 옮긴다")
         return path
     if POLICY_LIVE_DIR:
         return Path(POLICY_LIVE_DIR) / STATUS_FILE

@@ -380,6 +380,34 @@ def test_api01_core_endpoints_and_verdict_api(state, tmp_path, monkeypatch):
     assert (tmp_path / "audit" / "audit.jsonl").exists() and (tmp_path / "audit" / "certificates.jsonl").exists()
 
 
+@pytest.mark.parametrize(("port", "extra", "body", "code"), [
+    ("8080", [], {"ok": True}, 0),
+    ("8080", [], {"ok": False}, 1),
+    ("8082", ["/admin/state"], {}, 0),
+])
+def test_healthcheck_requires_ok_for_healthz(monkeypatch, port, extra, body, code):
+    from lab.tools import healthcheck
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(healthcheck.sys, "argv", ["healthcheck", port, *extra])
+    monkeypatch.setattr(healthcheck.safe_http, "call", lambda *_a, **_kw: SimpleNamespace(status_code=200, json=lambda: body))
+    with pytest.raises(SystemExit) as result:
+        healthcheck.main()
+    assert result.value.code == code
+
+
+def test_legacy_local_policy_status_reports_migration(tmp_path, monkeypatch):
+    live, status = tmp_path / "policy_live", tmp_path / "policy_status"
+    live.mkdir()
+    legacy = live / "policy_status.json"
+    legacy.touch()
+    monkeypatch.setattr(config, "POLICY_LIVE_DIR", str(live))
+    monkeypatch.setattr(config, "POLICY_STATUS_DIR", str(status))
+    with pytest.raises(ValueError, match=r"state/policy_live/policy_status\.json을 state/policy_status/로 옮긴다"):
+        config.policy_status_path(None)
+    assert legacy.exists()
+
+
 def test_api02_dlp_service_endpoints(state, monkeypatch):
     from lab.services import dlp_app
 

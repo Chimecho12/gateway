@@ -53,6 +53,8 @@ python -m pytest -q
 bash scripts/local_up.sh && bash scripts/suite.sh local; bash scripts/local_down.sh     # 마지막 줄: 합계: 22 일치, 0 불일치
 ```
 
+종전 정책 상태를 이어 쓰려면 `bash scripts/local_down.sh`로 서비스를 끈 뒤 `state/policy_live/policy_status.json`을 `state/policy_status/`로 옮기고 다시 띄운다. 재개 검증 키와 `.run/runtime/`의 표식도 함께 보존한다.
+
 반입 공격·경로 관제(R01~R04, PC01, PC02), 경로 ②/③ 비교표, 관측 실험:
 
 ```bash

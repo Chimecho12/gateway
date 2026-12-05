@@ -25,7 +25,7 @@ name: n2sf-lab
 x-app: &app
   image: n2sf-lab:local
   build: {context: ., dockerfile: Dockerfile, target: runtime}
-  labels: {n2sf.check.owner: "${N2SF_CHECK_OWNER:-}"}
+  labels: &check-labels {n2sf.check.owner: "${N2SF_CHECK_OWNER:-}"}
   working_dir: /app
   user: "10001:10001"
   read_only: true
@@ -70,6 +70,7 @@ services:
       N2SF_OIDC_ALLOWED_ROLES: "${N2SF_OIDC_ALLOWED_ROLES:-}"
       N2SF_OIDC_AZP: "${N2SF_OIDC_AZP:-n2sf-terminal}"
       N2SF_RUNTIME_DIR: /data/runtime
+      N2SF_STORE_RECHECK_SECONDS: "${N2SF_STORE_RECHECK_SECONDS:-5}"
     volumes:
       - "${N2SF_STATE_ROOT:-./state}/core:/state:ro"
       - "${N2SF_STATE_ROOT:-./state}/policy_live:/policy:ro"
@@ -155,6 +156,7 @@ services:
     networks: [zone_c]
 
   keycloak:  # ICAM 모사(FR-LAB-01, EV01). 개발 모드, 버전·다이제스트 고정. 업무망(로그인)·경계 내부망(JWKS)에만 붙는다
+    labels: *check-labels
     image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
     profiles: [iam]
     # 렐름 파일의 lab 계정 비밀번호는 ${N2SF_KC_PW_*} 자리표시자다(R1-L3). provision 이 무작위로 만든 state/iam/keycloak.env 에서만 받는다.
@@ -178,12 +180,13 @@ services:
     networks: [zone_a, zone_b]
 
 networks:
-  zone_a: {internal: true}
-  zone_b: {internal: true}
-  relay_net: {internal: true}
-  zone_c: {internal: true}
-  mgmt: {internal: true}  # 관리망: control 은 밖으로 나가지 못한다(R2-M4)
+  zone_a: {internal: true, labels: *check-labels}
+  zone_b: {internal: true, labels: *check-labels}
+  relay_net: {internal: true, labels: *check-labels}
+  zone_c: {internal: true, labels: *check-labels}
+  mgmt: {internal: true, labels: *check-labels}  # 관리망: control 은 밖으로 나가지 못한다(R2-M4)
   mgmt_edge:  # control_gate 만. 호스트 127.0.0.1 바인딩 공개용(마스커레이드 끔. Docker Desktop 에서는 이것만으로 바깥이 막히지 않는다)
+    labels: *check-labels
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
       com.docker.network.bridge.host_binding_ipv4: "127.0.0.1"

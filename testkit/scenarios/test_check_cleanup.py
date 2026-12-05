@@ -11,6 +11,36 @@ ROOT = Path(__file__).resolve().parents[2]
 CHECKS = ("docker_check", "iam_check", "multivm_sim")
 
 
+@pytest.mark.parametrize("name", ["iam_check", "multivm_sim"])
+def test_stale_checks_point_to_owned_cleanup(name):
+    script = (ROOT / "scripts" / f"{name}.sh").read_text(encoding="utf-8")
+    assert f"bash scripts/{name}.sh --down 으로 정리한다" in script
+    assert '"--down"' in script
+    assert "check_owner_init || exit 1" in script
+    assert "check_cleanup_owned " in script
+
+
+def _git_bash(git: str | None) -> str | None:
+    if git:
+        for parent in Path(git).resolve().parents:
+            bash = parent / "bin" / "bash.exe"
+            if bash.is_file():
+                return str(bash)
+    return None
+
+
+@pytest.mark.parametrize("git_path", ["cmd/git.exe", "mingw64/bin/git.exe"])
+def test_git_bash_for_both_windows_git_paths(tmp_path, git_path):
+    git_root = tmp_path / "Git"
+    bash = git_root / "bin" / "bash.exe"
+    bash.parent.mkdir(parents=True)
+    bash.touch()
+    git = git_root / git_path
+    git.parent.mkdir(parents=True, exist_ok=True)
+    git.touch()
+    assert _git_bash(str(git)) == str(bash.resolve())
+
+
 @pytest.mark.parametrize("name", CHECKS)
 def test_cleanup_is_in_final_exit_status(name):
     text = (ROOT / "scripts" / f"{name}.sh").read_text(encoding="utf-8")
@@ -18,11 +48,7 @@ def test_cleanup_is_in_final_exit_status(name):
     assert f"""trap 'finish_check "$?" {name}' EXIT""" in text
     assert "trap cleanup EXIT" not in text
 
-    bash = shutil.which("bash")
-    if os.name == "nt":
-        git = shutil.which("git")
-        git_bash = Path(git).resolve().parents[1] / "bin" / "bash.exe" if git else None
-        bash = str(git_bash) if git_bash and git_bash.is_file() else None
+    bash = _git_bash(shutil.which("git")) if os.name == "nt" else shutil.which("bash")
     if not bash:
         pytest.skip("Git Bash 또는 Bash 필요")
     for prior, clean, expected in [(0, 0, 0), (0, 1, 1), (2, 1, 3)]:

@@ -8,6 +8,7 @@
 # 확인: VM 별 열쇠 배치(다른 VM 열쇠 없음), 마운트 출처, 망 격리 probe, 모의 위 회귀 22건,
 #       guard.nft 문법(nft -c -f)과 gw 호스트 모의(NET_ADMIN 컨테이너, deploy/vm/sim/guard.yml)에 실제 적용한 뒤 허용·금지 흐름 probe.
 # 사용: bash scripts/multivm_sim.sh   (비대화식. 끝나면 만든 프로젝트·망·상태를 모두 지운다. n2sf-nettools:local 이미지는 캐시로 남긴다)
+# 중단된 검증 정리: bash scripts/multivm_sim.sh --down
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONIOENCODING=utf-8 MSYS_NO_PATHCONV=1
@@ -19,13 +20,14 @@ PY="$PYTHON"
 WORK=.run/multivm_sim
 VMS="gw term relay node"
 NETS="n2sf-sim-pub:10.10.1.0/24 n2sf-sim-ext:10.20.1.0/24 n2sf-sim-cloud:10.30.1.0/24 n2sf-sim-mgmt:192.168.60.0/24 n2sf-sim-nat:10.0.2.0/24 n2sf-sim-new:10.40.1.0/24"
-GUARD="docker compose -f deploy/vm/sim/guard.yml"
+GUARD="docker compose -p n2sf-sim-guard -f deploy/vm/sim/guard.yml"
 FAIL=0
 T0=$(date +%s)
 step() { local name="$1" rc="$2"; if [ "$rc" -eq 0 ]; then echo "[통과] $name"; else echo "[실패] $name"; FAIL=$((FAIL+1)); fi; }
 elapsed() { echo "$(( $(date +%s) - T0 ))s"; }
 source scripts/check_cleanup.sh
-created_nets=()
+CONTAINER_FILTER='name=^/n2sf-sim-'
+NETWORK_FILTER='name=^n2sf-sim-'
 vmdc() { echo "docker compose -p n2sf-sim-$1 -f docker-compose.yml -f deploy/vm/$1/compose.override.yml -f deploy/vm/sim/$1.yml --env-file deploy/vm/$1/.env.example --env-file deploy/vm/sim/$1.env"; }
 declare -A CID GID  # [vm/서비스] → 컨테이너 ID, [모의 서비스] → 컨테이너 ID. compose ps 는 한 번에 수 초라 기동 뒤 한 번만 읽는다
 load_ids() { local vm="$1" line; while IFS='=' read -r svc id; do [ -n "$svc" ] && CID[$vm/$svc]=$id; done < <($(vmdc "$vm") ps --format '{{.Service}}={{.ID}}' 2>/dev/null); }
@@ -46,30 +48,25 @@ pm() {
   [ "$i" -eq "${#targets[@]}" ] && [ "$bad" -eq 0 ]; step "$name" $?
 }
 cleanup() {
-  # gw 의 zone_b 망에는 모의 컨테이너도 붙어 있어 모의를 먼저 내린 뒤 gw 를 내린다. 나머지 VM 은 함께
-  local vm pid net remaining_containers remaining_networks failed=0
-  local jobs=()
-  for vm in term relay node; do
-    $(vmdc "$vm") down --remove-orphans >/dev/null 2>&1 & jobs+=("$!")
-  done
-  $GUARD down --remove-orphans >/dev/null 2>&1 || failed=1
-  $(vmdc gw) down --remove-orphans >/dev/null 2>&1 || failed=1
-  for pid in "${jobs[@]}"; do wait "$pid" || failed=1; done
-  for net in "${created_nets[@]}"; do docker network rm "$net" >/dev/null 2>&1 || failed=1; done
-  remaining_containers=$(docker ps -a --format '{{.Names}}') || failed=1
-  remaining_networks=$(docker network ls --format '{{.Name}}') || failed=1
-  if grep -q '^n2sf-sim-' <<< "$remaining_containers" || grep -q '^n2sf-sim-' <<< "$remaining_networks"; then failed=1; fi
-  [ "$failed" -eq 0 ] && rm -rf "$WORK" || return 1
+  check_cleanup_owned "$CONTAINER_FILTER" "$NETWORK_FILTER" || return 1
   echo "정리: n2sf-sim 컨테이너 0개·망 0개 남음, $WORK 삭제"
 }
+if [ "${1:-}" = "--down" ]; then
+  cleanup
+  exit $?
+fi
 
 echo "=== multivm_sim 시작 $(date -u +%Y-%m-%dT%H:%M:%SZ) (모의: VM 대신 compose 프로젝트, macvlan 대신 internal 브리지)"
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo "[실패] Docker 엔진에 닿지 않는다"; echo "=== multivm_sim 결과 fail=1"; exit 1; }
-if [ -e "$WORK" ] || [ -n "$(docker ps -a --format '{{.Names}}' | grep '^n2sf-sim-')" ] || [ -n "$(docker network ls --format '{{.Name}}' | grep '^n2sf-sim-')" ]; then
-  echo "[실패] 이전 모의가 남아 있다(docker compose -p n2sf-sim-<vm> down 으로 먼저 정리)"; echo "=== multivm_sim 결과 fail=1"; exit 1
+containers=$(docker ps -aq --filter "$CONTAINER_FILTER") || exit 1
+networks=$(docker network ls -q --filter "$NETWORK_FILTER") || exit 1
+if [ -e "$WORK" ] || [ -n "$containers$networks" ]; then
+  echo "[실패] 이전 모의 잔재: 실행을 종료한 뒤 bash scripts/multivm_sim.sh --down 으로 정리한다"
+  echo "=== multivm_sim 결과 fail=1"; exit 1
 fi
 mkdir -p .run
 mkdir "$WORK" || exit 1
+check_owner_init || exit 1
 trap 'finish_check "$?" multivm_sim' EXIT
 
 # 1) 관리 PC 에서 provision → VM 별로 나누기 → 배치 검사
@@ -86,11 +83,7 @@ for n in $NETS; do
     n2sf-sim-nat|n2sf-sim-new) mode="-o com.docker.network.bridge.enable_ip_masquerade=false" ;;  # guard 넘기기 기준 확인용(기본 경로는 지운다)
     *) mode="--internal" ;;
   esac
-  if id=$(docker network create $mode --subnet "$sub" --gateway "$gw" "$name"); then
-    created_nets+=("$id")
-  else
-    nbad=1
-  fi
+  docker network create $mode --label "n2sf.check.owner=$N2SF_CHECK_OWNER" --subnet "$sub" --gateway "$gw" "$name" || nbad=1
 done
 step "VM 사이 망 만들기(internal 브리지 pub·ext·cloud·mgmt, guard 확인용 nat·new)" $nbad
 ( docker compose -f docker-compose.yml build >/dev/null 2>&1; echo $? > "$WORK/build_app.rc" ) &

@@ -33,7 +33,22 @@ start egress egress lab.services.egress_app:app 8081
 start relay relay lab.services.relay_app:app 8082
 start node node lab.services.node_app:app 8083 ext
 start node_int node_int lab.services.node_app:app 8084 int
+ready() {
+  case "$1" in
+    8080) "$PY" -m lab.tools.healthcheck "$1" >/dev/null 2>&1 ;;
+    8082) curl -fs "http://127.0.0.1:$1/admin/state" >/dev/null 2>&1 ;;
+    *) curl -fs "http://127.0.0.1:$1/healthz" >/dev/null 2>&1 ;;
+  esac
+}
 for port in 8086 8087 8085 8080 8081 8082 8083 8084; do
-  for _ in $(seq 1 75); do curl -fs "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && break; curl -fs "http://127.0.0.1:$port/admin/state" >/dev/null 2>&1 && break; sleep 0.2; done
+  healthy=0
+  for _ in $(seq 1 75); do
+    if ready "$port"; then healthy=1; break; fi
+    sleep 0.2
+  done
+  if [ "$healthy" -eq 0 ]; then
+    echo "서비스 건강 확인 실패(포트 $port). $RUN/*.log 확인 후 bash scripts/local_down.sh" >&2
+    exit 1
+  fi
 done
 echo "여덟 서비스를 띄웠습니다(dlp 8085, pathmon 8086, control 8087 포함). 로그: $RUN/*.log"

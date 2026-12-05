@@ -28,7 +28,7 @@ from backend.gateway.core.labels.registry import RegistryStore
 from backend.gateway.core.labels.session import ResponseLedger, SessionStore
 from backend.gateway.core.pipeline import GatewayPipeline
 from backend.gateway.core.policy_store import PolicyStore
-from backend.gateway.core.records import VerdictStore
+from backend.gateway.core.records import RECHECK_SECONDS, VerdictStore
 from lab import config
 from lab.store import load_ring, load_signing_key, read_json
 
@@ -120,27 +120,34 @@ def build_core(state: Path, audit_dir: Path | None = None) -> CoreRuntime:
     failures = Path(config.RUNTIME_DIR) / "pc02-pending.json" if config.RUNTIME_DIR else None
     policy = PolicyStore(bundle, load_resume_ring(state), status_path, watch, mark=status_mark(config.RUNTIME_DIR),
                          failure_path=failures)
-    store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR, load_store_key(state))
     telemetry = build_telemetry(state, "core")
-    pipeline = GatewayPipeline(
-        catalog=catalog,
-        registry=registry,
-        sessions=SessionStore(refs.key("session")),
-        ledger=ResponseLedger(),
-        user_keys=load_ring(state / "rings" / "users.json"),
-        policy=policy,
-        dlp=DlpHttpClient(config.DLP_URL, config.DLP_TIMEOUT_MS),
-        issuer=CertificateIssuer(load_signing_key(state / "keys" / "inst_cert_signing.json"), refs,
-                                 boundary_key=load_signing_key(state / "keys" / config.SHARED_BOUNDARY_KEY_FILE)),
-        refs=refs,
-        verifier=TokenVerifier(oidc_config(state)),
-        importer=ImportJudge(load_ring(state / "rings" / "nodes.json"), NonceLedger(ledger=ledger("import-nonce", xcert.TIME_QUANTUM))),
-        telemetry=telemetry,
-        store=store,
-    )
     ring_path = state / "rings" / DELEGATION_RING_FILE
     delegation = DelegationVerifier(load_ring(ring_path), ledger("delegation")) if ring_path.exists() else None
-    return CoreRuntime(pipeline, policy, registry, store, telemetry, load_egress_key(state), delegation)
+    egress_key = load_egress_key(state)
+    interval = config.STORE_RECHECK_SECONDS
+    store = VerdictStore(audit_dir if audit_dir is not None else config.AUDIT_DIR, load_store_key(state),
+                         recheck_seconds=RECHECK_SECONDS if interval is None else float(interval))
+    try:
+        pipeline = GatewayPipeline(
+            catalog=catalog,
+            registry=registry,
+            sessions=SessionStore(refs.key("session")),
+            ledger=ResponseLedger(),
+            user_keys=load_ring(state / "rings" / "users.json"),
+            policy=policy,
+            dlp=DlpHttpClient(config.DLP_URL, config.DLP_TIMEOUT_MS),
+            issuer=CertificateIssuer(load_signing_key(state / "keys" / "inst_cert_signing.json"), refs,
+                                     boundary_key=load_signing_key(state / "keys" / config.SHARED_BOUNDARY_KEY_FILE)),
+            refs=refs,
+            verifier=TokenVerifier(oidc_config(state)),
+            importer=ImportJudge(load_ring(state / "rings" / "nodes.json"), NonceLedger(ledger=ledger("import-nonce", xcert.TIME_QUANTUM))),
+            telemetry=telemetry,
+            store=store,
+        )
+    except BaseException:
+        store.close()
+        raise
+    return CoreRuntime(pipeline, policy, registry, store, telemetry, egress_key, delegation)
 
 
 def build_dlp(state: Path, scope_path: str = ""):

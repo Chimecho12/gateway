@@ -4,6 +4,7 @@
 #   판정 기록 조회: lab-user 403, lab-admin 200 / 서명된 실험 정책(plain_allowed)에서 lab-experimenter C02 평문 PASS, lab-user 평문 B-PTH
 #   정지된 목적지 재개: lab-admin 요청, lab-admin 자기 승인 거부, lab-admin2 승인 → active
 # 사용: bash scripts/iam_check.sh   (비대화식. 상태는 .run/iam_check/ 에 새로 만들고 끝나면 지운다)
+# 중단된 검증 정리: bash scripts/iam_check.sh --down
 # 비밀번호는 provision 이 만든 state/iam/keycloak.env 에서 읽어 표준 입력으로만 넘기고, 토큰은 셸 변수로만 둔다(화면·로그에 찍지 않음).
 # JWKS 는 경계 내부 http 라서 명시 설정(N2SF_OIDC_JWKS_HTTP=1)과 지문 고정(N2SF_OIDC_JWKS_PINS)으로만 받는다.
 # N2SF_EXPECTED_JWKS_PINS 가 있으면 독립적으로 확보한 지문과 대조한다. 비워 두면 새 실습 렐름에서 읽은 지문을 쓴다.
@@ -24,26 +25,32 @@ T0=$(date +%s)
 step() { local name="$1" rc="$2"; if [ "$rc" -eq 0 ]; then echo "[통과] $name"; else echo "[실패] $name"; FAIL=$((FAIL+1)); fi; }
 elapsed() { echo "$(( $(date +%s) - T0 ))s"; }
 source scripts/check_cleanup.sh
-project_ids() {
-  docker ps -a --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" -q
-}
+PROJECT_FILTER="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
 cleanup() {
-  local left
   unset N2SF_TOKEN N2SF_TOKEN_EXPERIMENTER N2SF_TOKEN_ADMIN N2SF_TOKEN_ADMIN_AUTHOR
-  $DC down --remove-orphans >/dev/null 2>&1 || return 1
-  left=$(project_ids) || return 1
-  [ -z "$left" ] && rm -rf "$WORK" || return 1
-  echo "정리: $COMPOSE_PROJECT_NAME 컨테이너 0개 남음, $WORK 삭제"
+  check_cleanup_owned "$PROJECT_FILTER" "$PROJECT_FILTER" || return 1
+  echo "정리: $COMPOSE_PROJECT_NAME 컨테이너 0개·망 0개 남음, $WORK 삭제"
 }
+if [ "${1:-}" = "--down" ]; then
+  cleanup
+  exit $?
+fi
 
 echo "=== iam_check 시작 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo "[실패] Docker 엔진에 닿지 않는다"; echo "=== iam_check 결과 fail=1"; exit 1; }
-if [ -n "$(project_ids)" ] || [ -e "$WORK" ] || curl -s --max-time 2 "$CTL/healthz" >/dev/null; then
-  echo "[실패] 검증 프로젝트나 폴더가 남았거나 127.0.0.1:8087 이 쓰이고 있다"
+containers=$(docker ps -aq --filter "$PROJECT_FILTER") || exit 1
+networks=$(docker network ls -q --filter "$PROJECT_FILTER") || exit 1
+if [ -n "$containers$networks" ] || [ -e "$WORK" ]; then
+  echo "[실패] 이전 검증 잔재: 실행을 종료한 뒤 bash scripts/iam_check.sh --down 으로 정리한다"
+  echo "=== iam_check 결과 fail=1"; exit 1
+fi
+if curl -s --max-time 2 "$CTL/healthz" >/dev/null; then
+  echo "[실패] 127.0.0.1:8087 이 쓰이고 있다"
   echo "=== iam_check 결과 fail=1"; exit 1
 fi
 mkdir -p .run
 mkdir "$WORK" || exit 1
+check_owner_init || exit 1
 trap 'finish_check "$?" iam_check' EXIT
 mkdir "$WORK/audit" || exit 1
 
