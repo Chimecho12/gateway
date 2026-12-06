@@ -2,10 +2,10 @@
 
 | 항목 | 값 |
 |---|---|
-| VM | n2sf-node(SSH 127.0.0.1:2235). CPU 1, 메모리 1024MB(gpt2 를 쓰면 2048MB 권장) |
+| VM | n2sf-node(SSH 127.0.0.1:2235). CPU 1, 메모리 1024MB(gpt2 를 쓰면 2048MB, Gemma 3 270M-it 를 쓰면 3072MB) |
 | 어댑터 | 1 NAT, 2 n2sf-cloud(enp0s8) |
 | 컨테이너 | node 10.30.1.30(zone_c). uid 10001, 읽기 전용 루트, 모든 능력 제거 |
-| 파일 | `compose.override.yml`, `.env.example`, 선택 `../../compose.gpt2.yml` |
+| 파일 | `compose.override.yml`, `.env.example`, 선택 `../../compose.gpt2.yml`(그 뒤에 `../../compose.gemma3.yml`) |
 | 받는 열쇠 | `node/ohttp_private.json`(OHTTP 개인키), `node/evidence_signing.json`(응답 증거 서명) |
 
 ## 올리는 순서
@@ -33,6 +33,8 @@ docker compose up -d node
 # 관리 PC 에서 gpt2 해시를 승인 목록에 넣은 정책 판을 서명해 gw 의 운영 중 정책 폴더로 보낸다(정책 묶음 열쇠는 관리 PC 에만)
 python -m lab.tools.policy apply gpt2 --state state --live <gw 로 보낼 policy_live 폴더>
 ```
+
+Gemma 3 270M-it 로 돌릴 때(선택): PC 도구로는 설정 `model` 을 `gemma3` 로 두고 `vm-prepare`(node 3072MB) → `build` → `push` → `model gemma3` 이다(`docs/live_demo/GUIDE.md` 9장). 손으로 할 때는 위 gpt2 순서에서 `fetch gemma3 --out lab/models/hf/gemma-3-270m-it`(Hugging Face 약관 동의 계정의 Read 토큰 필요. 토큰은 PC 에만 두고 VM 에는 보내지 않는다), `COMPOSE_FILE` 에 `:deploy/compose.gpt2.yml:deploy/compose.gemma3.yml`, `policy apply gemma3` 로 바꾼다. 가중치 재배포는 Gemma Terms of Use 를 따르며 묶음은 팀 내부 VM 으로만 보낸다.
 
 ## 확인 명령
 

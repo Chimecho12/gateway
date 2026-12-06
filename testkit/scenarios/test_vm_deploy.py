@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from backend.node.serving.engine import PINS
 from lab.tools import vm_bundle, vm_state
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,7 +33,7 @@ INSTALL = ROOT / "deploy" / "vm" / "common" / "install-bundle.sh"
 VMSH = ROOT / "deploy" / "vm" / "common" / "n2sf-vm.sh"
 REHEARSAL = ROOT / "deploy" / "vm" / "sim" / "rehearsal"
 SUBCOMMANDS = ("doctor", "vm-prepare", "build", "push", "up", "down", "status", "logs", "check", "regress", "token", "ui",
-               "attack", "send", "observe", "path2", "wait", "resume", "reset", "model", "clip", "open")
+               "attack", "send", "observe", "path2", "wait", "resume", "reset", "model", "clip", "hf-token", "open")
 VM_PORTS = {"gw": 2231, "term1": 2232, "term2": 2233, "relay": 2234, "node": 2235}
 
 
@@ -246,7 +247,11 @@ def test_rehearsal_hosts_publish_only_on_loopback_and_never_get_the_docker_socke
         for name, spec in c[kind].items():
             assert "n2sf.check.owner" in spec["labels"] and spec["name"].startswith("n2sf-rh-"), (kind, name)
     assert all(s["cpus"] == 1 for n, s in c["services"].items() if n != "mgmtpc")  # 실제 VM 다섯 대 모두 1 vCPU
-    assert c["services"]["node"]["mem_limit"] == "2048m"
+    # node 메모리는 실제 VM 과 같다: 기본 2048m(GPT-2), Gemma 3 가중치가 있으면 실행기가 3072m 로 준다(n2sf.ps1 vm-prepare 와 같은 기준)
+    assert c["services"]["node"]["mem_limit"] == "${N2SF_RH_NODE_MEM:-2048m}"
+    runner = (ROOT / "scripts" / "vm_rehearsal.sh").read_text(encoding="utf-8")
+    assert "export N2SF_RH_NODE_MEM=3072m; else export N2SF_RH_NODE_MEM=2048m" in runner
+    assert runner.index("N2SF_RH_NODE_MEM") < runner.index("$RH up -d")
     assert {n: s["interface_name"] for n, s in c["services"]["gw"]["networks"].items()} == {
         "nat-gw": "enp0s3", "pub": "enp0s8", "ext": "enp0s9", "mgmt": "enp0s10"}
     mgmtpc = c["services"]["mgmtpc"]
@@ -425,8 +430,23 @@ def test_policy_base_follows_the_node_model_without_new_keys(dist, tmp_path):
     assert mock["issue"] > path2["issue"] > gpt2["issue"]  # gw 는 낮은 발행 번호를 받지 않는다
     for b in (gpt2, path2, mock):
         assert not {"distilgpt2", "mock-llm-2"} & set(_approved(b))
+    # gpt2 ↔ gemma3: 바꾸는 동안 두 공개 모델을 함께 승인하는 판을 거친다(n2sf.ps1 model). 승인 목록 밖은 그대로 D-DRF
+    both = _tool("policy", "--pc-state", str(pc), "--base", "gpt2,gemma3")
+    assert both.returncode == 0 and "ext-ai 승인 모델 mock-llm-1,gpt2,gemma-3-270m-it" in both.stdout, both.stdout + both.stderr
+    both = json.loads((pc / "policy_live" / "policy_bundle.json").read_text(encoding="utf-8"))
+    assert both["policy_version"].endswith("-gpt2-gemma3")
+    r = _tool("policy", "--pc-state", str(pc), "--base", "gemma3")
+    assert r.returncode == 0 and "ext-ai 승인 모델 mock-llm-1,gemma-3-270m-it)" in r.stdout, r.stdout + r.stderr
+    gemma = json.loads((pc / "policy_live" / "policy_bundle.json").read_text(encoding="utf-8"))
+    assert _approved(gemma) == ["mock-llm-1", "gemma-3-270m-it"] and gemma["policy_version"].endswith("-gemma3")
+    sha = [m["file_sha256"] for d in gemma["destinations"] if d["dest_id"] == "ext-ai" for m in d["approved_models"] if m["model_id"] == "gemma-3-270m-it"]
+    assert sha == [PINS["gemma3"].weights_sha256]
+    assert gemma["issue"] > both["issue"] > mock["issue"]
+    for b in (both, gemma):
+        assert not {"distilgpt2", "mock-llm-2"} & set(_approved(b))
     assert keys == {p.relative_to(pc): p.read_bytes() for p in pc.rglob("*") if p.is_file() and "policy_live" not in p.parts and p.name not in ("policy_base.json", "policy_issue.json")}
-    assert _tool("policy", "--pc-state", str(pc), "--base", "llama").returncode != 0
+    for bad in ("llama", "gpt2,llama"):
+        assert _tool("policy", "--pc-state", str(pc), "--base", bad).returncode != 0
 
 
 def test_regress_plan_covers_the_22_rows_once_in_suite_order():
@@ -717,24 +737,47 @@ def test_vm_model_switch_only_toggles_the_mock_override_and_restarts_node(fakes)
     r = _sh(VMSH, "model", "gpt2", env=env)
     assert r.returncode == 0 and _compose_file(lab) == before, r.stdout + r.stderr
     assert not list(lab.glob(".env.*"))
+    # gemma3: 가중치·메모리(3072MB VM ≈ 2.9GB)를 확인하고 맨 끝 덮어쓰기만 compose.gemma3.yml 로 바꾼다
+    r = _sh(VMSH, "model", "gemma3", env=env)
+    assert r.returncode == 3 and "compose.gemma3.yml 이 없다" in r.stderr, r.stdout + r.stderr
+    (lab / "deploy").mkdir(exist_ok=True)
+    shutil.copyfile(ROOT / "deploy" / "compose.gemma3.yml", lab / "deploy" / "compose.gemma3.yml")
+    r = _sh(VMSH, "model", "gemma3", env=env)
+    assert r.returncode == 3 and "Gemma 3 가중치가 없다" in r.stderr and "토큰" in r.stderr
+    (lab / "lab" / "models" / "hf" / "gemma-3-270m-it").mkdir(parents=True)
+    (lab / "lab" / "models" / "hf" / "gemma-3-270m-it" / "model.safetensors").write_bytes(b"w")
+    r = _sh(VMSH, "model", "gemma3", "--check", env={**env, "N2SF_NODE_MEM_MB": "1990"})
+    assert r.returncode == 3 and "3072MB" in r.stderr and _compose_file(lab) == before
+    r = _sh(VMSH, "model", "gemma3", env={**env, "N2SF_NODE_MEM_MB": "2930"})
+    assert r.returncode == 0 and _compose_file(lab) == before + ":deploy/compose.gemma3.yml", r.stdout + r.stderr
+    r = _sh(VMSH, "model", "mock", env=env)  # gemma3 → mock: Gemma 덮어쓰기를 떼고 모의 덮어쓰기만
+    assert r.returncode == 0 and _compose_file(lab) == before + ":deploy/vm/node/compose.mock.yml"
+    r = _sh(VMSH, "model", "gemma3", env={**env, "N2SF_NODE_MEM_MB": "3072"})
+    assert r.returncode == 0 and _compose_file(lab) == before + ":deploy/compose.gemma3.yml"
+    r = _sh(VMSH, "model", "gpt2", env=env)
+    assert r.returncode == 0 and _compose_file(lab) == before
+    assert _sh(VMSH, "model", "llama", env=env).returncode == 2
     (lab / "lab" / "models" / "hf" / "gpt2" / "model.safetensors").unlink()
     r = _sh(VMSH, "model", "gpt2", env=env)
     assert r.returncode == 3 and "가중치가 없다" in r.stderr
     _node_env(lab)  # 모의 모델 묶음(compose.gpt2.yml 없음)
     (lab / ".env").write_text("COMPOSE_FILE=docker-compose.yml:deploy/vm/node/compose.override.yml\n", encoding="utf-8")
     r = _sh(VMSH, "model", "mock", env=env)
-    assert r.returncode == 3 and "GPT-2 묶음이 아니다" in r.stderr
+    assert r.returncode == 3 and "GPT-2·Gemma 3 묶음이 아니다" in r.stderr
     (lab / ".n2sf-bundle.json").write_text(json.dumps({"role": "gw"}), encoding="utf-8")
     assert _sh(VMSH, "model", "mock", env=env).returncode == 2
 
 
 def test_pc_model_switch_keeps_both_models_approved_in_between():
-    # gpt2 로는 정책(GPT-2 승인) 먼저 → node, mock 으로는 node 먼저 → 정책. 바뀌는 동안에도 돌고 있는 모델은 늘 승인돼 있다
+    # gpt2·gemma3 로는 정책(두 공개 모델 승인) 먼저 → node → 정책(새 모델만), mock 으로는 node 먼저 → 정책.
+    # 바뀌는 동안에도 돌고 있는 모델(gpt2·gemma3·mock 어느 것이든)은 늘 승인돼 있다
     text = PS1.read_text(encoding="utf-8-sig")
     body = text[text.index("function Cmd-Model"):text.index("function Cmd-Clip")]
-    gpt2 = body[body.index('if ($what -eq "gpt2")'):body.index("} else {", body.index('if ($what -eq "gpt2")'))]
-    assert gpt2.index('Send-Policy @() "gpt2"') < gpt2.index('model gpt2"')
-    mock = body[body.index("} else {", body.index('if ($what -eq "gpt2")')):]
+    assert '@("status", "test", "gpt2", "gemma3", "mock")' in body
+    head = body.index('if ($what -ne "mock")')
+    hf = body[head:body.index("} else {", head)]
+    assert hf.index('Send-Policy @() "gpt2,gemma3"') < hf.index('model $what"') < hf.index("Send-Policy @() $what")
+    mock = body[body.index("} else {", head):]
     assert mock.index('model mock"') < mock.index('Send-Policy @() "mock"')
     assert "--check" in body and "build" not in body.replace("build -Force 없이", "")  # 열쇠를 새로 만들지 않는다
     clip = text[text.index("function Cmd-Clip"):text.index("# ---------------------------------------------------------------- 실행")]
@@ -751,8 +794,9 @@ def test_rehearsal_script_drives_the_same_pc_tool_and_cleans_only_its_own():
     assert """trap 'finish_check "$?" vm_rehearsal' EXIT""" in text and "trap cleanup EXIT" not in text
     assert "docker.sock" not in text and "prune" not in text
     assert 'deploy/virtualbox/n2sf.ps1 -Config "$CFG"' in text
-    order = ["doctor", "build", "push", "up", "status", "check", "regress", "model mock", "send OK", "model gpt2", "token", "attack R01",
-             "send R01", "attack off", "wait suspended", "send APV", "resume", "send OK", "observe relay", "down"]
+    order = ["doctor", "build", "push", "up", "status", "check", "regress", "model mock", "send OK", "model gpt2", "model gemma3", "token",
+             "attack R01", "send R01", "attack off", "wait suspended", "send APV", "resume", "send OK", "observe relay", "attack off",
+             "model gpt2", "send OK", "down"]
     pos = []
     for step in order:
         m = re.search(r'^\s*pc "[^"]*" ' + re.escape(step) + r'(\s|$)', text[pos[-1] if pos else 0:], re.M)

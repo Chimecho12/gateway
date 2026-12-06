@@ -9,6 +9,7 @@ config/policy/policy.json 원본에서 판을 만들고 정책 서명 키(state/
   python -m lab.tools.policy apply ohttp_only            경로 ② 실험 판(확인서·처리 증거 끔)
   python -m lab.tools.policy apply current_certificate   FR-CRT-09 O1 실험 판(실험자 요청에 한해 경로 ③ 에 현행 확인서)
   python -m lab.tools.policy apply gpt2                  공개 소형 언어 모델(고정 리비전 해시)을 승인 모델에 더한 판
+  python -m lab.tools.policy apply gemma3                Gemma 3 270M-it(고정 리비전 해시, model_id gemma-3-270m-it)를 승인 모델에 더한 판
   python -m lab.tools.policy apply ohttp_only gpt2       여러 판을 겹칠 수 있다
   python -m lab.tools.policy apply default               기동 때와 같은 내용의 판을 새 발행 번호로 서명해 씀
   python -m lab.tools.policy show
@@ -35,7 +36,9 @@ from lab.store import load_signing_key, read_json
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "config" / "policy" / "policy.json"
-SUFFIX = {"ohttp_required": "ohttp-req", "plain_allowed": "plain", "ohttp_only": "ohttp-only", "current_certificate": "cur-cert", "gpt2": "gpt2"}
+SUFFIX = {"ohttp_required": "ohttp-req", "plain_allowed": "plain", "ohttp_only": "ohttp-only", "current_certificate": "cur-cert", "gpt2": "gpt2",
+          "gemma3": "gemma3"}
+MODEL_VARIANTS = ("gpt2", "gemma3")  # 승인 모델에 공개 모델(고정 리비전 해시)을 더하는 판. 판 이름 = engine.PINS 의 이름
 
 
 def build(source: dict, variants: list[str]) -> dict:
@@ -47,10 +50,11 @@ def build(source: dict, variants: list[str]) -> dict:
             src["experiments"]["ohttp_only"] = True
         elif v == "current_certificate":
             src["experiments"]["current_certificate"] = True
-        elif v == "gpt2":
+        elif v in MODEL_VARIANTS:
+            pin = PINS[v]
             for d in src["destinations"]:
-                if d["dest_id"] == config.EXT_DEST:
-                    d["approved_models"].append({"model_id": "gpt2", "file_sha256": PINS["gpt2"].weights_sha256, "deepprove_commitment": None})
+                if d["dest_id"] == config.EXT_DEST and not any(m["model_id"] == pin.id for m in d["approved_models"]):
+                    d["approved_models"].append({"model_id": pin.id, "file_sha256": pin.weights_sha256, "deepprove_commitment": None})
         else:
             raise SystemExit(f"알 수 없는 판: {v}")
     if variants:

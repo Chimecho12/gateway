@@ -32,6 +32,12 @@ check node+gpt2+mock "docker-compose.yml:deploy/vm/node/compose.override.yml:dep
 backend=$(compose "docker-compose.yml:deploy/vm/node/compose.override.yml:deploy/compose.gpt2.yml:deploy/vm/node/compose.mock.yml" config --format json 2>/dev/null |
   "${PYTHON:-python3}" -c "import json,sys; s=json.load(sys.stdin)['services']['node']; print(s['image'], s['environment']['N2SF_MODEL_BACKEND'])" 2>/dev/null)
 [ "$backend" = "n2sf-node:local mock" ] && echo "node+gpt2+mock: 이미지 그대로, 모델 mock" || { echo "node+gpt2+mock 오류: $backend"; FAIL=1; }
+# Gemma 3 270M-it: 단일 VM 덮어쓰기, node VM(n2sf.ps1 model gemma3 는 compose.gemma3.yml 을 맨 끝에)
+check single-vm+gemma3 "docker-compose.yml:deploy/compose.gemma3.yml"
+check node+gemma3 "docker-compose.yml:deploy/vm/node/compose.override.yml:deploy/compose.gpt2.yml:deploy/compose.gemma3.yml"
+backend=$(compose "docker-compose.yml:deploy/vm/node/compose.override.yml:deploy/compose.gpt2.yml:deploy/compose.gemma3.yml" config --format json 2>/dev/null |
+  "${PYTHON:-python3}" -c "import json,sys; s=json.load(sys.stdin)['services']['node']; e=s['environment']; print(s['image'], e['N2SF_MODEL_BACKEND'], e['N2SF_MODEL_DIR'], e['N2SF_MODEL_SWAP_DIR'])" 2>/dev/null)
+[ "$backend" = "n2sf-node:local gemma3 /models/gemma-3-270m-it /models/distilgpt2" ] && echo "node+gemma3: 이미지 그대로, 모델 gemma3, 바꿔치기 distilgpt2" || { echo "node+gemma3 오류: $backend"; FAIL=1; }
 # 다중 VM 모의(scripts/multivm_sim.sh): VM 덮어쓰기 그대로 + macvlan 을 브리지로 바꾸는 모의 덮어쓰기
 for v in gw term relay node; do check "$v+sim" "docker-compose.yml:deploy/vm/$v/compose.override.yml:deploy/vm/sim/$v.yml"; done
 check sim-guard "deploy/vm/sim/guard.yml"

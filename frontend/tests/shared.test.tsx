@@ -109,3 +109,20 @@ describe("FlowDiagram", () => {
     expect(labels[0]?.textContent).toContain("2건");
   });
 });
+
+describe("모델 이름 표시", () => {
+  it("모델 식별자에 사람이 읽는 이름을 붙이고, 정책 판 표지로 승인 모델을 적는다", async () => {
+    const { approvedModelsOf, modelLabel } = await import("../shared/models");
+    expect(modelLabel("gpt2")).toBe("GPT-2 124M");
+    expect(modelLabel("gemma-3-270m-it")).toBe("Gemma 3 270M-it");
+    expect(modelLabel("mock-llm-1")).toBe("모의 모델(mock-llm-1)");
+    expect(modelLabel("other-model")).toBe("other-model");
+    expect(modelLabel(null)).toBe("-");
+    expect(approvedModelsOf("p-2026-12-04-lab-1-gpt2")).toBe("GPT-2 124M");
+    expect(approvedModelsOf("p-2026-12-04-lab-1-gemma3")).toBe("Gemma 3 270M-it");
+    expect(approvedModelsOf("p-2026-12-04-lab-1-ohttp-only-gemma3")).toBe("Gemma 3 270M-it");
+    expect(approvedModelsOf("p-2026-12-04-lab-1-gpt2-gemma3")).toBe("GPT-2 124M·Gemma 3 270M-it(바꾸는 중)");
+    expect(approvedModelsOf("p-2026-12-04-lab-1")).toBe("모의 모델");
+    expect(approvedModelsOf(null)).toBe("-");
+  });
+});

@@ -18,6 +18,7 @@ VirtualBox VM 5대 위에 새 게이트웨이를 올리고, 발표에서 보일 
 - [6장 끝내기와 되돌리기](#6장-끝내기와-되돌리기)
 - [7장 문제 해결 표](#7장-문제-해결-표)
 - [8장 리허설 모의로 미리 연습하기](#8장-리허설-모의로-미리-연습하기)
+- [9장 Gemma 3 로 시연하기(선택)](#9장-gemma-3-로-시연하기선택)
 - [부록](#부록)
 
 ---
@@ -370,13 +371,13 @@ VM 안 사용자는 `n2sflab` 이다. 이 사용자의 비밀번호는 VM 을 �
 - 명령: 명령어 파일 [2-11]
 - 걸리는 시간: 1~4분. 필요한 VM 만 잠깐 끄고(최대 2분) 설정을 바꾼 뒤 다시 켠다.
 - 도구가 해 주는 것:
-  1. n2sf-node 메모리가 2048MB 보다 작으면 node 를 끄고 2048MB 로 바꾼다. GPT-2 모델을 올리려면 이만큼 필요하다.
+  1. n2sf-node 메모리가 필요한 만큼보다 작으면 node 를 끄고 그 크기로 바꾼다. 설정의 model 이 gpt2 면 2048MB(GPT-2 를 올리려면 이만큼 필요하다), gemma3 면 3072MB(9장).
   2. n2sf-gw 에 4번째 네트워크 어댑터(host-only, PC 쪽 주소 192.168.60.1)가 없으면 만들어 붙인다. 이것이 관제 화면이 오가는 **관리망**이다.
   3. 다섯 VM 을 화면 없이(headless) 켠다.
 - 성공 화면 예시:
 
 ```
-== node 메모리(2048MB)
+== node 메모리(2048MB, 모델 gpt2)
 [정상] n2sf-node 메모리 2048MB
 == gw 관리망 어댑터(host-only 192.168.60.1)
 [정상] n2sf-gw 4번 어댑터: VirtualBox Host-Only Ethernet Adapter #2 (192.168.60.1)
@@ -461,17 +462,19 @@ VM 이 다 켜지면(1~2분) doctor 로 다시 확인한다
 [정상] SSH 열쇠: ...\.ssh\id_ed25519
 [정상] PC 디스크 여유: 304GB (C:\)
 [정상] GPT-2 가중치: 있음(build 가 해시를 확인)
+  node 모델 gpt2 → node 메모리 2048MB 기준
 [주의] 배포 묶음이 아직 없다(build)
 
 == VirtualBox                       (실제 VM 에서만 나오는 부분)
 [정상] VM 켜짐: n2sf-gw  ... (다섯 줄)
-[정상] node 메모리 2048MB
+[정상] node 메모리 2048MB (모델 gpt2)
 [정상] gw 관리망 어댑터(host-only, 4번)
 
 == VM 접속(SSH 127.0.0.1)
 [정상] gw(n2sf-gw) SSH 정상, compose 2.40.3, 여유 ...MB, sudo 비밀번호 필요(push 때 물음)
   (gw 에 옛 실습 폴더가 있다. push 가 날짜 붙여 보관한다)
-... (relay, node, term1, term2 도 같은 모양)
+... (relay, node, term1, term2 도 같은 모양. node 는 한 줄 더)
+[정상] node: 메모리 2048MB (모델 gpt2 기준 2048MB)
 
 == 관리망(control)
 [주의] control http://192.168.60.10:8087 에 아직 닿지 않는다(up 전이면 정상)
@@ -611,7 +614,7 @@ up 끝. 다음: check
     relay              running  healthy
 == node
     node               running  healthy
-    모델: gpt2 248dfc391186 (GPT-2)
+    모델: gpt2 248dfc391186 (GPT-2 124M)
 == term1
     terminal           running  -
     terminal_ui        running  healthy
@@ -623,7 +626,7 @@ up 끝. 다음: check
   단말 화면 전달: 닫힘(ui 로 연다)
 ```
 
-- 볼 것: 모든 줄이 `running` 이고 `healthy` 다(terminal 은 건강 검사가 없어 `-` 가 정상). node 의 모델이 `gpt2`. 단말 화면 토큰 파일 `없음` 은 4장 전이라 정상이다.
+- 볼 것: 모든 줄이 `running` 이고 `healthy` 다(terminal 은 건강 검사가 없어 `-` 가 정상). node 의 모델이 `gpt2`(9장으로 Gemma 3 를 쓰면 `gemma-3-270m-it ... (Gemma 3 270M-it)`). 단말 화면 토큰 파일 `없음` 은 4장 전이라 정상이다.
 - 안 되면: `모델: mock-llm-1 ... (주의: GPT-2 가중치가 없어 모의 모델로 물러났다)` 는 [7장](#7장-문제-해결-표)의 "GPT-2 대신 모의 모델" 줄을 본다.
 
 ### 3-6 망 연결과 격리 빠른 확인(check)
@@ -683,7 +686,7 @@ C08  일치
 - 성공 화면 예시(모의, GPT-2):
 
 ```
-    모델: gpt2 248dfc391186 (GPT-2)
+    모델: gpt2 248dfc391186 (GPT-2 124M)
   gw 운영 중 정책: p-2026-12-04-lab-1-gpt2 발행 5 transport ohttp_required 승인 모델(ext-ai) mock-llm-1,gpt2
   정상 요청 1: PASS  6.8초
   정상 요청 2: PASS  7.6초
@@ -692,7 +695,7 @@ C08  일치
 [정상] 10초 미만: 지금 모델로 시연해도 된다
 ```
 
-- 느릴 때 나오는 화면: `[주의] 10초 이상 걸렸다. 발표 중 시간 초과 위험: model mock 으로 바꾼다(되돌리기 model gpt2)` 또는 `[문제] 정상 요청 1 건이 PASS 가 아니었다(시간 초과일 수 있다). model mock 으로 바꾸고 다시 model test`.
+- 느릴 때 나오는 화면: `[주의] 10초 이상 걸렸다. 발표 중 시간 초과 위험: model mock 으로 바꾼다(되돌리기 model gpt2 또는 model gemma3)` 또는 `[문제] 정상 요청 1 건이 PASS 가 아니었다(시간 초과일 수 있다). model mock 으로 바꾸고 다시 model test`.
 - **판단 기준**:
 
 | 결과 | 판단 | 할 일 |
@@ -715,18 +718,18 @@ C08  일치
   node 모델을 mock 로 바꿀 수 있다
 == 1/2 node 를 모의 모델로 다시 띄운다(모의 모델은 원래 승인 목록에 있다)
      Container n2sf-lab-node-1  Healthy
-    모델: mock-llm-1 ced21e8a516d (모의 모델로 바꿔 둠. GPT-2 로 되돌리기: model gpt2)
+    모델: mock-llm-1 ced21e8a516d (모의 모델로 바꿔 둠. 되돌리기: model gpt2 또는 model gemma3)
 == 2/2 정책: 승인 모델을 원래 목록(모의 모델)으로 PC 에서 서명 → gw
   서명: p-2026-12-04-lab-1 발행 번호 6 (... ext-ai 승인 모델 mock-llm-1)
 == 확인
-    모델: mock-llm-1 ced21e8a516d (모의 모델로 바꿔 둠. GPT-2 로 되돌리기: model gpt2)
+    모델: mock-llm-1 ced21e8a516d (모의 모델로 바꿔 둠. 되돌리기: model gpt2 또는 model gemma3)
   gw 운영 중 정책: p-2026-12-04-lab-1 발행 6 transport ohttp_required 승인 모델(ext-ai) mock-llm-1
-열쇠·이미지는 그대로다. 단말 화면 결과의 '모델 응답 · <모델>' 도 바뀐다. 되돌리기: model gpt2
+열쇠·이미지는 그대로다. 단말 화면 결과의 '모델 응답 · <모델>' 도 모의 모델 로 바뀐다. 다른 모델: model gpt2 | model gemma3 | model mock
 ```
 
 - 바꾼 뒤 명령어 파일 [3-8] 을 다시 해서 빨라졌는지 본다(모의에서 `가장 느린 응답: 4초`).
 - 발표에서 말할 것: "외부 AI 노드는 승인된 모의 모델로 돌고 있습니다. 승인되지 않은 모델로 바꿔치기하면 똑같이 막힙니다."
-- 안 되면: `이 node 는 GPT-2 묶음이 아니다` 는 처음부터 모의 모델로 만든 묶음이다. 바꿀 필요가 없다.
+- 안 되면: `이 node 는 GPT-2·Gemma 3 묶음이 아니다` 는 처음부터 모의 모델로 만든 묶음이다. 바꿀 필요가 없다.
 
 ### 3-10 node 를 GPT-2 로 되돌리기(model gpt2)
 
@@ -737,16 +740,19 @@ C08  일치
 
 ```
   node 모델을 gpt2 로 바꿀 수 있다
-== 1/2 정책: GPT-2 해시를 승인 모델에 더해 PC 에서 서명 → gw
-  서명: p-2026-12-04-lab-1-gpt2 발행 번호 7 (... ext-ai 승인 모델 mock-llm-1,gpt2)
-== 2/2 node 를 GPT-2 로 다시 띄운다(1~2분)
+== 1/3 정책: GPT-2·Gemma 3 해시를 함께 승인 모델에 두고 PC 에서 서명 → gw(바꾸는 동안 지금 모델도 승인)
+  서명: p-2026-12-04-lab-1-gpt2-gemma3 발행 번호 7 (... ext-ai 승인 모델 mock-llm-1,gpt2,gemma-3-270m-it)
+== 2/3 node 를 GPT-2 124M 로 다시 띄운다(1~2분. Gemma 3 는 읽는 데 더 걸린다)
      Container n2sf-lab-node-1  Healthy
-    모델: gpt2 248dfc391186 (GPT-2)
+    모델: gpt2 248dfc391186 (GPT-2 124M)
+== 3/3 정책: 승인 모델을 GPT-2 124M 만 남겨 PC 에서 서명 → gw
+  서명: p-2026-12-04-lab-1-gpt2 발행 번호 8 (... ext-ai 승인 모델 mock-llm-1,gpt2)
 == 확인
-  gw 운영 중 정책: p-2026-12-04-lab-1-gpt2 발행 7 transport ohttp_required 승인 모델(ext-ai) mock-llm-1,gpt2
-열쇠·이미지는 그대로다. ... 되돌리기: model mock
+    모델: gpt2 248dfc391186 (GPT-2 124M)
+  gw 운영 중 정책: p-2026-12-04-lab-1-gpt2 발행 8 transport ohttp_required 승인 모델(ext-ai) mock-llm-1,gpt2
+열쇠·이미지는 그대로다. 단말 화면 결과의 '모델 응답 · <모델>' 도 GPT-2 124M 로 바뀐다. 다른 모델: model gpt2 | model gemma3 | model mock
 ```
-- 순서 설명: GPT-2 로 갈 때는 정책(GPT-2 승인)을 먼저 넣고 node 를 바꾼다. 모의로 갈 때는 node 를 먼저 바꾸고 정책을 넣는다. 그래서 바꾸는 중에도 쓰고 있는 모델은 늘 승인 목록에 있다.
+- 순서 설명: GPT-2·Gemma 3 로 갈 때는 두 모델을 함께 승인한 정책을 먼저 넣고 node 를 바꾼 뒤, 고른 모델만 남긴다. 모의로 갈 때는 node 를 먼저 바꾸고 정책을 넣는다. 그래서 바꾸는 중에도 쓰고 있는 모델은 늘 승인 목록에 있다. Gemma 3 에서 GPT-2 로 돌아올 때도 이 블록을 쓴다(9-7).
 - 안 되면: `GPT-2 가중치가 없다` 는 node 묶음에 가중치가 없다는 뜻이다. 3-2 와 3-3 을 다시 한다.
 
 ### 3-11 지금 모델 보기(model status)
@@ -756,9 +762,11 @@ C08  일치
 - 성공 화면 예시:
 
 ```
-    모델: gpt2 248dfc391186 (GPT-2)
-  gw 운영 중 정책: p-2026-12-04-lab-1-gpt2 발행 7 transport ohttp_required 승인 모델(ext-ai) mock-llm-1,gpt2
+    모델: gpt2 248dfc391186 (GPT-2 124M)
+  gw 운영 중 정책: p-2026-12-04-lab-1-gpt2 발행 8 transport ohttp_required 승인 모델(ext-ai) mock-llm-1,gpt2
 ```
+
+- Gemma 3 일 때(9장): `모델: gemma-3-270m-it 700b710a9a99 (Gemma 3 270M-it)`, 승인 모델 `mock-llm-1,gemma-3-270m-it`.
 
 ---
 
@@ -923,7 +931,7 @@ C08  일치
 ![L1 관제 실시간 통과](img/03-l1-live-pass.png)
 
 **알아 둘 것**:
-- GPT-2 는 작은 공개 모델이라 답이 엉뚱하거나 글자가 깨져 보일 수 있다(끝의 `�` 도 그렇다). 시연의 요점은 답의 내용이 아니라 **PASS, 단계, 처리 증거 대조 일치** 다. 영어 질문이 답이 조금 낫다(**정상 질문(영어)** 단추).
+- GPT-2 는 작은 공개 모델이라 답이 엉뚱하거나 글자가 깨져 보일 수 있다(끝의 `�` 도 그렇다). 시연의 요점은 답의 내용이 아니라 **PASS, 단계, 처리 증거 대조 일치** 다. 영어 질문이 답이 조금 낫다(**정상 질문(영어)** 단추). 답의 모양까지 보이고 싶으면 node 를 Gemma 3 로 바꾼다(9장).
 - "단말 상태 미확인" 은 이 실습에 단말 보안 점검 장치가 없어서다. 판정에는 영향이 없다.
 - 업무 단말에는 질문 원문이 보이지만, 관제 화면에는 원문이 없고 참조값만 있다.
 
@@ -1194,7 +1202,11 @@ push 는 VM 마다 옛 폴더를 지우지 않고 `~/n2sf-lab.old-<날짜-시각
 | `sha256 불일치`(push 중) | 복사 중 파일이 깨짐 | 명령어 파일 [3-3] 다시. 계속되면 [3-2] 를 다시 한 뒤 [3-3] |
 | `[문제] node 이 건강해지지 않았다`, 기록에 `Killed` | node 메모리 부족 | 명령어 파일 [2-11](node 2048MB) → [3-4]. 그래도 안 되면 [3-9](모의 모델) |
 | status: `(주의: GPT-2 가중치가 없어 모의 모델로 물러났다)` | node 묶음에 GPT-2 가중치가 없음(build 때 받기 실패) | 그대로 시연해도 된다(모의 모델도 승인 목록에 있고 판정은 같다). GPT-2 로 하려면 인터넷 연결 뒤 [3-2] → [3-3] → [3-4] |
-| model test: `10초 이상 걸렸다` 또는 업무 단말이 20초 넘게 "보내는 중…" 후 오류 | node VM(CPU 1개)에서 GPT-2 가 느림 | 명령어 파일 [3-9](model mock) → [3-8] 로 확인. 발표 뒤 [3-10] 으로 되돌린다 |
+| model test: `10초 이상 걸렸다` 또는 업무 단말이 20초 넘게 "보내는 중…" 후 오류 | node VM(CPU 1개)에서 GPT-2·Gemma 3 가 느림 | 명령어 파일 [3-9](model mock) → [3-8] 로 확인. 발표 뒤 [3-10] 으로 되돌린다 |
+| hf-token check: `HTTP 401` / `HTTP 403` | Hugging Face 토큰이 틀렸거나(401) 계정이 Gemma 3 약관에 동의하지 않음(403) | 401: 명령어 파일 [9-2] 새 토큰 → [9-3] → [9-4]. 403: [9-1] 약관 동의 → [9-4] |
+| build: `Gemma 3 를 받지 못했다` | 토큰 없음·401·403·인터넷 | 명령어 파일 [9-4] 로 원인을 본 뒤 [3-2]. 그동안 GPT-2 로 시연해도 된다 |
+| model gemma3: `Gemma 3 가중치가 없다` / status: `(주의: Gemma 3 가중치가 없거나 읽지 못해 모의 모델로 물러났다)` | node 묶음에 Gemma 3 가 없거나 해시가 다름 | 명령어 파일 [9-5] → [3-2] → [3-3] → [9-6] |
+| model gemma3: `Gemma 3 는 3072MB 가 필요하다`, doctor: `node: 메모리 ...MB 가 모델 gemma3 에 모자란다` | node VM 메모리 부족 | 명령어 파일 [9-5] → [2-11] → [9-6] |
 | 업무 단말 위쪽에 빨간 **토큰 없음·만료**, 관제 화면이 토큰 화면으로 돌아감 | 토큰 3시간이 지남 | 명령어 파일 [4-1] → 관제 탭마다 [4-4]·[4-5] 로 다시 넣고 [4-6] |
 | 업무 단말에 `업무 단말 화면 서버에 닿지 않는다` | 최소화된 ssh 창을 닫았거나 term1 이 다시 켜짐 | 명령어 파일 [6-2] → [4-2] |
 | 관제 화면 주소(192.168.60.10:8087)가 열리지 않음 | 관리망 어댑터나 gw 의 관리망 NIC 문제 | 명령어 파일 [2-12] ~ [2-14] → [3-6] |
@@ -1281,7 +1293,7 @@ VirtualBox VM 이 없거나, VM 을 망가뜨리기 싫을 때 쓴다. **VM 5대
 - 실행 위치: [PC PowerShell]
 - 명령: 명령어 파일 [8-4]
 - 걸리는 시간: 20~30분.
-- 하는 일: 사람 손 없이 3~6장과 같은 순서(doctor → build → push → up → status → check → regress → model test·mock·gpt2 → token → 단말 화면 L1·L2 → R01 → 정지 → B-APV → 재개 → PASS → 관측 → down)를 돌리고 `=== vm_rehearsal 결과 fail=0` 을 낸다. 끝나면 스스로 정리한다.
+- 하는 일: 사람 손 없이 3~6장과 같은 순서(doctor → build → push → up → status → check → regress → model test·mock·gpt2(Gemma 3 가중치가 있으면 model gemma3 까지) → token → 단말 화면 L1·L2 → R01 → 정지 → B-APV → 재개 → PASS → 관측 →(Gemma 3 였으면 model gpt2 → PASS) → down)를 돌리고 `=== vm_rehearsal 결과 fail=0` 을 낸다. 끝나면 스스로 정리한다.
 
 ### 실제 VM 과 다른 점
 
@@ -1297,6 +1309,168 @@ VirtualBox VM 이 없거나, VM 을 망가뜨리기 싫을 때 쓴다. **VM 5대
 | 시계 | VM 마다 어긋날 수 있음(2-9) | PC 시계를 같이 씀 |
 
 **모의에서 잘 됐어도, 발표 전에 실제 VM 에서 3-8(응답 시간)을 꼭 다시 잰다.**
+
+---
+
+## 9장 Gemma 3 로 시연하기(선택)
+
+GPT-2 는 대화용이 아니라 영어 이어 쓰기 모델이다. 게이트웨이는 질문을 `[입력] … [/입력]` 틀에 넣어 보낸다. GPT-2 는 그 틀을 되풀이하거나 한글을 깨뜨린다(5장의 "GPT-2 는 작은 공개 모델이라…"). 이 장은 node 의 모델만 **Gemma 3 270M-it**(구글의 작은 지시 학습 모델)로 바꾼다. 게이트웨이의 검사와 판정(PASS·BLOCK 과 코드)은 그대로다. 근거와 측정값: `deploy/README.md` 의 'GPT-2 → Gemma 3 전환 근거와 DeepProve 대응 메모'.
+
+먼저 알아 둘 것:
+
+- Gemma 3 는 GPT-2 보다 답의 **모양**이 비교적 정상이다(질문에 짧게 답한다). 그러나 사실 정확도는 낮다. 작은 모델이라 감정 분류를 틀린 적도 있다. 한국어 품질은 공개 자료가 없다. 시연에는 짧은 영어 지시형 질문을 쓴다(아래 '시연할 질문').
+- 받으려면 **Hugging Face 계정, 모델 약관 동의, Read 토큰**이 필요하다(9-1 ~ 9-4). 토큰은 비밀번호처럼 다룬다. 이 가이드, 명령어 파일, 메신저, 문서, 화면 공유에 토큰을 보이지 않는다.
+- node VM 메모리는 **3072MB** 가 필요하다(GPT-2 는 2048MB).
+- 가중치는 Gemma Terms of Use 를 따른다. 배포 묶음(가중치 포함)은 팀 내부 VM 으로만 보낸다.
+- 순서: 9-1 약관 동의 → 9-2 토큰 만들기 → 9-3 토큰 저장 → 9-4 확인 → 9-5 설정을 gemma3 로 → (실제 VM) 2-11 메모리 → 3-1 doctor → 3-2 build → 3-3 push → 3-4 up 또는 9-6 model gemma3 → 3-11 status → 3-8 model test.
+- 리허설 모의(8장)로 연습할 때는 [8-2] 를 한 창에서 그대로 쓴다. 9-5 가 모의 설정을 바꾸고, 2-11 은 건너뛴다(모의 node 메모리는 실행기가 맞춘다).
+
+### 9-1 Hugging Face 계정 만들기와 모델 약관 동의 [브라우저]
+
+- 무엇을 하는 단계인가: Gemma 3 는 약관에 동의한 계정만 받을 수 있다(게이트 저장소).
+- 실행 위치: [PC PowerShell] (브라우저를 연다)
+- 명령: 명령어 파일 [9-1]
+- 걸리는 시간: 3~5분(계정이 있으면 1분).
+- 할 일:
+  1. 계정이 없으면 열린 페이지 오른쪽 위 **Sign Up** → 이메일·비밀번호 → 받은 메일의 확인 링크를 누른다. 있으면 **Log In**.
+  2. 모델 페이지(google/gemma-3-270m-it) 위쪽의 약관 상자에서 **Acknowledge license**(약관 동의) 단추를 누른다. 내용을 읽고 동의한다.
+- 성공 화면: 약관 상자 대신 "You have been granted access to this model"(접근 허용) 이 보이고, Files and versions 탭에 파일 목록이 보인다.
+
+### 9-2 Read 토큰 만들기 [브라우저]
+
+- 실행 위치: [PC PowerShell] (브라우저를 연다)
+- 명령: 명령어 파일 [9-2]
+- 할 일: **Create new token** → Token type **Read** → Token name 에 `n2sf-pc` → **Create token** → 나온 토큰 옆 **Copy**. 이 화면은 닫지 말고 9-3 으로 간다.
+- 토큰은 `hf_` 로 시작하는 긴 글자다. 이 화면에서 한 번만 보인다. 어디에도 붙여 넣지 않는다(다음 단계의 도구가 클립보드에서 바로 읽는다).
+- 잃어버리면: 같은 화면에서 그 토큰을 지우고(**Invalidate** 또는 **Delete**) 새로 만든다.
+
+### 9-3 토큰을 PC 파일에 저장(hf-token save)
+
+- 무엇을 하는 단계인가: 클립보드의 토큰을 `%USERPROFILE%\.cache\huggingface\token` 파일에 저장한다. 값은 화면에 나오지 않는다. 저장한 뒤 클립보드를 비운다.
+- 실행 위치: [PC PowerShell]
+- 명령: 명령어 파일 [9-3]
+- 순서: 블록을 붙여 넣으면 `브라우저의 토큰 화면에서 Copy 를 누른 뒤 이 창을 누르고 Enter` 가 나온다. 블록을 복사하느라 클립보드가 바뀌었으므로 **브라우저에서 Copy 를 한 번 더** 누르고, PowerShell 창을 눌러 Enter.
+- 성공 화면 예시:
+
+```
+브라우저의 토큰 화면에서 Copy 를 누른 뒤 이 창을 누르고 Enter(토큰을 이 창에 붙여 넣지 않는다):
+[정상] 토큰을 %USERPROFILE%\.cache\huggingface\token 에 저장했다(값은 찍지 않는다). 클립보드를 비웠다. 다음: hf-token check
+```
+
+- 안 되면: `클립보드에 hf_ 로 시작하는 토큰이 없다` 는 Copy 를 누르지 않았거나 다른 것을 복사한 경우다. 9-2 화면에서 Copy → 9-3 을 다시.
+- 토큰 파일은 사용자 폴더 안에 있어 다른 일반 사용자는 읽지 못한다. 이 PC 를 넘길 때는 그 파일을 지우고 Hugging Face 에서 토큰을 지운다.
+
+### 9-4 토큰으로 받을 수 있는지 확인(hf-token check)
+
+- 실행 위치: [PC PowerShell]
+- 명령: 명령어 파일 [9-4]
+- 걸리는 시간: 5초(인터넷 필요).
+- 성공 화면 예시:
+
+```
+[정상] Hugging Face 토큰: 있음(%USERPROFILE%\.cache\huggingface\token. 값은 읽지 않는다)
+[정상] Gemma 3 를 받을 수 있다(HTTP 200, 토큰: 있음). 다음: build
+```
+
+- 안 되면:
+
+| 화면 | 뜻 | 할 일 |
+|---|---|---|
+| `HTTP 401` | 토큰이 틀렸거나 만료·삭제됨 | 9-2 에서 새 토큰 → 9-3 → 9-4 |
+| `HTTP 403` | 이 계정이 약관에 동의하지 않았거나 승인 대기 | 9-1 의 2번(약관 동의) → 9-4 |
+| `Hugging Face 토큰이 없다` | 9-3 을 하지 않음 | 9-3 |
+| `huggingface.co 에 닿지 않는다` | 인터넷 연결 없음 | 인터넷 연결 뒤 9-4 |
+
+### 9-5 설정을 Gemma 3 로 바꾸고 묶음 만들기
+
+- 무엇을 하는 단계인가: 설정 파일의 `"model"` 을 `"gemma3"` 로 바꾼다. 그러면 vm-prepare 가 node 메모리를 3072MB 로 맞추고, build 가 Gemma 3 가중치를 받아 node 묶음에 넣는다. GPT-2 가중치도 그대로 들어가므로 나중에 열쇠를 바꾸지 않고 GPT-2 로 되돌릴 수 있다.
+- 실행 위치: [PC PowerShell]
+- 명령: 명령어 파일 [9-5]
+- 성공 화면 예시: `n2sf.config.json:17:  "model": "gemma3",`(리허설 모의 창이면 `rehearsal.config.json:17:`)
+- 그다음 차례로 한다:
+  1. (실제 VM 만) 명령어 파일 [2-11] — `== node 메모리(3072MB, 모델 gemma3)` → `[정상] n2sf-node 메모리 3072MB`.
+  2. 명령어 파일 [3-1] doctor — `[정상] Gemma 3 가중치가 아직 없다. build 가 받는다(Hugging Face 토큰: 있음. 값은 읽지 않는다)` 와 `node: 메모리 ...MB (모델 gemma3 기준 3072MB)` 를 본다.
+  3. 명령어 파일 [3-2] build — Gemma 3 받기(약 540MB)가 더해져 3~5분 더 걸린다. `[정상] gemma3 받음(해시 일치)` 를 본다.
+  4. 명령어 파일 [3-3] push — node 묶음이 약 0.5GB 커져 복사가 더 걸린다.
+  5. 처음 올리는 것이면 명령어 파일 [3-4] up. 이미 GPT-2 로 올려 둔 상태면 9-6.
+- 안 되면: build 의 `Gemma 3 를 받지 못했다` 는 9-4 로 원인(401·403)을 본다. 이때도 다른 모델 묶음은 그대로 만들어지고 node 는 GPT-2 로 시연할 수 있다(9-7).
+
+### 9-6 node 를 Gemma 3 로 바꾸기(model gemma3)
+
+- 무엇을 하는 단계인가: 이미 올린 게이트웨이에서 node 의 모델만 Gemma 3 로 바꾼다. 열쇠와 이미지는 그대로다. 정책은 ① GPT-2·Gemma 3 를 함께 승인 → ② node 를 Gemma 3 로 → ③ Gemma 3 만 승인 순서로 바뀐다. 그래서 바꾸는 중에도 쓰고 있는 모델은 늘 승인 목록에 있다.
+- 실행 위치: [PC PowerShell]
+- 명령: 명령어 파일 [9-6]
+- 걸리는 시간: 1~3분(Gemma 3 를 읽는 데 30~60초).
+- 성공 화면 예시(리허설 모의):
+
+```
+  node 모델을 gemma3 로 바꿀 수 있다
+== 1/3 정책: GPT-2·Gemma 3 해시를 함께 승인 모델에 두고 PC 에서 서명 → gw(바꾸는 동안 지금 모델도 승인)
+  서명: p-2026-12-04-lab-1-gpt2-gemma3 발행 번호 9 (... ext-ai 승인 모델 mock-llm-1,gpt2,gemma-3-270m-it)
+== 2/3 node 를 Gemma 3 270M-it 로 다시 띄운다(1~2분. Gemma 3 는 읽는 데 더 걸린다)
+    node 를 다시 띄운다(모델 gemma3, 열쇠·이미지는 그대로)
+     Container n2sf-lab-node-1  Healthy
+    모델: gemma-3-270m-it 700b710a9a99 (Gemma 3 270M-it)
+== 3/3 정책: 승인 모델을 Gemma 3 270M-it 만 남겨 PC 에서 서명 → gw
+  서명: p-2026-12-04-lab-1-gemma3 발행 번호 10 (... ext-ai 승인 모델 mock-llm-1,gemma-3-270m-it)
+== 확인
+    모델: gemma-3-270m-it 700b710a9a99 (Gemma 3 270M-it)
+  gw 운영 중 정책: p-2026-12-04-lab-1-gemma3 발행 10 transport ohttp_required 승인 모델(ext-ai) mock-llm-1,gemma-3-270m-it
+열쇠·이미지는 그대로다. 단말 화면 결과의 '모델 응답 · <모델>' 도 Gemma 3 270M-it 로 바뀐다. 다른 모델: model gpt2 | model gemma3 | model mock
+```
+
+- 바꾼 뒤 명령어 파일 [3-11](model status)로 `(Gemma 3 270M-it)` 를 보고, 명령어 파일 [3-8](model test)로 응답 시간을 잰다. 리허설 모의에서 잰 화면:
+
+```
+    모델: gemma-3-270m-it 700b710a9a99 (Gemma 3 270M-it)
+  gw 운영 중 정책: p-2026-12-04-lab-1-gemma3 발행 10 transport ohttp_required 승인 모델(ext-ai) mock-llm-1,gemma-3-270m-it
+  정상 요청 1: PASS  12.9초
+  정상 요청 2: PASS  16.3초
+  정상 요청 3: PASS  15초
+가장 느린 응답: 16.3초 (단말 시간 제한 20초. 기준: 10초 미만이면 그대로 시연)
+[주의] 10초 이상 걸렸다. 발표 중 시간 초과 위험: model mock 으로 바꾼다(되돌리기 model gpt2 또는 model gemma3)
+```
+
+- 왜 느린가: model test 의 정상 요청은 문서 D-1001(보도자료)을 붙이고 "짧게 요약해 주세요." 라고 묻는다. 프롬프트가 길고, Gemma 3 는 한국어 요약을 상한(64토큰)까지 쓴다. 같은 모의에서 GPT-2 는 7.7~9.5초였다. 짧은 영어 지시형 질문(아래 '시연할 질문')은 단일 PC Docker(CPU 1개 할당량)에서 0.9~3.9초였다.
+- Gemma 3 의 판단 기준:
+
+| 결과 | 판단 | 할 일 |
+|---|---|---|
+| 세 건 모두 PASS, 가장 느린 것이 **18초 미만** | 문서 첨부 요약은 느리지만 시간 안이다 | 시연은 '시연할 질문'(짧은 영어, 문서 첨부 없이)으로 한다. 업무 단말에서 한 번 보내 걸린 시간을 본다 |
+| 가장 느린 것이 **18초 이상**, 또는 PASS 가 아닌 건이 있음 | 20초 시간 제한에 걸릴 수 있다(넘으면 그 요청은 오류로 끝나고 답은 전달되지 않는다) | 9-7 로 GPT-2 로 되돌리거나 3-9 로 모의 모델 |
+
+- 업무 단말 화면의 결과 칸 제목이 `모델 응답 · Gemma 3 270M-it` 로 바뀐다. 실시간 관제의 '정책 판의 승인 모델' 칸도 `Gemma 3 270M-it` 다.
+- L3(모델 바꿔치기, 5장)는 Gemma 3 에서도 같다. 공격을 켜면 node 가 승인되지 않은 distilgpt2 로 처리하고, 게이트웨이가 **D-DRF** 로 막고 목적지를 자동 정지한다(리허설 모의에서 확인).
+- 안 되면:
+
+| 화면 | 뜻 | 할 일 |
+|---|---|---|
+| `Gemma 3 가중치가 없다` | node 묶음에 Gemma 3 가 없음 | 9-4 → 9-5 의 3·4번(build·push) → 9-6 |
+| `node 메모리 ...MB: Gemma 3 는 3072MB 가 필요하다` | node VM 메모리 부족 | 9-5(설정) → 명령어 파일 [2-11] → 9-6 |
+| `이 node 는 GPT-2·Gemma 3 묶음이 아니다` | 설정 model 이 mock 인 묶음 | 9-5 → build → push → up |
+| status 에 `(주의: Gemma 3 가중치가 없거나 읽지 못해 모의 모델로 물러났다)` | 가중치 해시가 다르거나 읽기 실패 | 9-5 의 3·4번 다시. 그래도 같으면 9-7 로 GPT-2 |
+
+### 시연할 질문과 GPT-2 와의 차이
+
+업무 단말의 질문 칸에 직접 넣는다(등급 O, 목적지 외부 AI). 모두 PASS 여야 한다.
+
+| 질문 | GPT-2 124M 에서 본 것(2026-12-06, 단일 PC Docker) | Gemma 3 270M-it 에서 본 것 |
+|---|---|---|
+| `What is the capital of France?` | 틀과 질문을 되풀이(`[입력] What is the capital of France? Assistant: [입력] …`) | `The capital of France is Paris.` |
+| `The main purpose of a firewall is` | `[입력]` 만 되풀이하다 깨진 글자로 끝남 | `The main purpose of a firewall is to **control network traffic and protect it from unauthorized access and malicious activity**.` |
+| `Summarize in one sentence: Citizens learned how to use fire extinguishers and practiced evacuation routes during the drill.` | `입력신은 입력신은 …` 처럼 틀 조각을 되풀이 | `Citizens learned how to use fire extinguishers and practiced evacuation routes during a drill.` |
+| `Classify the sentiment of this sentence as positive or negative: "The safety training was very helpful."` | 틀 조각 되풀이 | `Negative` (틀린 답. 작은 모델의 한계를 보여 주는 예) |
+
+- 발표에서 말할 것: "게이트웨이의 검사와 판정은 같습니다. 노드의 모델만 승인된 Gemma 3 로 바꿨고, 답의 모양이 GPT-2 보다 정상에 가깝습니다. 다만 작은 모델이라 정확도는 낮습니다."
+- 한국어 질문(예: `시민 안전 교육의 핵심을 한 문장으로 요약해 주세요.`)은 한 문장으로 답했지만 내용이 질문과 어긋날 수 있다. 시연의 주 질문으로 쓰지 않는다.
+- 답의 길이는 64토큰 이하로 잘린다. 위 질문의 응답 시간은 단일 PC Docker(CPU 1개 할당량)에서 0.9~3.9초였다. 문서를 붙인 요약이나 긴 한국어 답은 13~16초까지 걸렸다(리허설 모의). 실제 VM 에서는 3-8 과 업무 단말로 다시 잰다.
+
+### 9-7 GPT-2 로 되돌리기
+
+- 실행 위치: [PC PowerShell]
+- 명령: 명령어 파일 [3-10](model gpt2) → 다음 build 도 GPT-2 로 하려면 명령어 파일 [9-7](설정 model 을 gpt2 로).
+- 3-10 은 Gemma 3 에서 GPT-2 로 갈 때도 같은 순서(둘 다 승인 → node 바꾸기 → GPT-2 만 승인)로 바꾼다. 열쇠·이미지·가중치는 그대로라 다시 Gemma 3 로 갈 때는 9-6 만 하면 된다.
+- 토큰을 더 쓰지 않으면: Hugging Face 토큰 화면에서 그 토큰을 지우고, `%USERPROFILE%\.cache\huggingface\token` 파일을 지운다.
 
 ---
 
@@ -1376,6 +1550,13 @@ VirtualBox VM 이 없거나, VM 을 망가뜨리기 싫을 때 쓴다. **VM 5대
 | 8-2 | 창을 모의용으로 | PC PowerShell | 함 |
 | 8-3 | 모의 정리 | PC PowerShell | 함 |
 | 8-4 | 모의 자동 전 과정 | PC PowerShell | 선택 |
+| 9-1 | (Gemma 3) 모델 페이지 열기·약관 동의 | PC PowerShell(브라우저) | 선택(인터넷) |
+| 9-2 | (Gemma 3) Read 토큰 만들기 화면 | PC PowerShell(브라우저) | 선택(인터넷) |
+| 9-3 | (Gemma 3) hf-token save(토큰 저장) | PC PowerShell | 선택 |
+| 9-4 | (Gemma 3) hf-token status·check | PC PowerShell | 선택(인터넷) |
+| 9-5 | (Gemma 3) 설정 model 을 gemma3 로 | PC PowerShell | 선택(모의 설정을 바꾼다) |
+| 9-6 | (Gemma 3) model gemma3 | PC PowerShell | 선택 |
+| 9-7 | 설정 model 을 gpt2 로 되돌리기 | PC PowerShell | 선택 |
 
 ### 부록 C 시연 입력 예시와 기대 판정
 

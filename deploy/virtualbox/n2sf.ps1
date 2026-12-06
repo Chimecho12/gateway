@@ -8,7 +8,7 @@ Windows PowerShell 5.1 에서 돈다(PowerShell 7 전용 문법을 쓰지 않는
 사용: powershell -ExecutionPolicy Bypass -File deploy\virtualbox\n2sf.ps1 <명령> [인자] [-Config <파일>]
   (-Config 를 주지 않으면 환경 변수 N2SF_CONFIG, 그것도 없으면 deploy\virtualbox\n2sf.config.json)
   doctor            준비물 점검(무엇이 빠졌는지 알려 줌)
-  vm-prepare        실제 VM 만: node 메모리 2048MB, gw 관리망(host-only) 어댑터, 다섯 VM 켜기(headless)
+  vm-prepare        실제 VM 만: node 메모리(설정 model 이 gpt2 면 2048MB, gemma3 면 3072MB), gw 관리망(host-only) 어댑터, 다섯 VM 켜기(headless)
   build [-Force]    이미지·가중치·VM 별 묶음(dist\vm-bundles\<역할>\)과 관리 PC 폴더(dist\pc-state\)
   push [VM ...]     묶음을 VM 으로 복사하고 VM 안에서 설치(옛 폴더는 날짜 붙여 보관)
   up | down         켜기(gw → relay → node → term1 → term2) | 끄기(반대 순서)
@@ -25,8 +25,9 @@ Windows PowerShell 5.1 에서 돈다(PowerShell 7 전용 문법을 쓰지 않는
   wait <suspended|active> [목적지]   목적지 상태가 바뀔 때까지 기다림(최대 60초)
   resume [목적지]   자동 정지된 목적지를 관리자 A 요청 → 관리자 B 승인으로 재개(화면이 기본, 이것은 예비)
   reset             공격 끄기, 경로 ② 끄기, 정지 상태면 안내
-  model <status|test|gpt2|mock>   node 모델 보기, 정상 요청 3건 시간 재기, 열쇠를 바꾸지 않고 GPT-2 ↔ 모의 모델 바꾸기
+  model <status|test|gpt2|gemma3|mock>   node 모델 보기, 정상 요청 3건 시간 재기, 열쇠를 바꾸지 않고 GPT-2 ↔ Gemma 3 ↔ 모의 모델 바꾸기
   clip <A|B|clear>  token 이 만든 관리자 A·B 토큰 파일을 클립보드에 하나씩(값은 찍지 않음), clear 는 비우기
+  hf-token <status|save|check>   Gemma 3 를 받을 Hugging Face Read 토큰: 있는지, 클립보드에서 저장, 받을 수 있는지(HTTP 상태만)
   open <term|live|risk|admin> [-NoBrowser]   시연 화면을 브라우저 새 탭으로(단말, 관제 실시간, 관제 위험·통제, 관리 대시보드)
 토큰·열쇠·비밀번호 값은 화면·기록에 찍지 않는다.
 #>
@@ -117,7 +118,8 @@ if ($Command -ne "help") {
   $KnownHosts = Resolve-Local (Get-Opt $Cfg "known_hosts" "%USERPROFILE%\.ssh\known_hosts")
   $ControlUrl = (Get-Opt $Cfg "control_url" "http://192.168.60.10:8087").TrimEnd("/")
   $UiPort = [int](Get-Opt $Cfg "ui_port" 8090)
-  $Model = Get-Opt $Cfg "model" "gpt2"
+  $Model = ([string](Get-Opt $Cfg "model" "gpt2")).ToLower()
+  if (@("gpt2", "gemma3", "mock") -notcontains $Model) { Die "설정의 model 은 gpt2 | gemma3 | mock 가운데 하나다: $Model" 2 }
   $Dist = Resolve-Local (Get-Opt $Cfg "dist" "dist")
   $PcState = Join-Path $Dist "pc-state"
   $Bundles = Join-Path $Dist "vm-bundles"
@@ -269,7 +271,7 @@ function Test-Port([int]$port) {
 # ---------------------------------------------------------------- 정책·훅 조작
 function Send-Policy([string[]]$variants, [string]$base = "") {
   # 관리 PC 에서 서명(정책 서명 열쇠는 PC 에만) → 서명된 공개 묶음만 gw 의 운영 중 정책 폴더로
-  # $base: gpt2|mock 이면 기본 판(승인 모델)을 그 모델에 맞춘 뒤 서명한다(model). 비우면 지금 기본 판 그대로
+  # $base: gpt2|gemma3|mock|gpt2,gemma3 이면 기본 판(승인 모델)을 그 모델에 맞춘 뒤 서명한다(model). 비우면 지금 기본 판 그대로
   Need-PcState
   $a = @("lab.tools.vm_bundle", "policy", "--pc-state", (To-Posix $PcState))
   if ($base) { $a += @("--base", $base) }
@@ -282,6 +284,25 @@ function Send-Policy([string[]]$variants, [string]$base = "") {
 }
 function Set-Mode([string]$target, [string]$mode, [switch]$Quiet) {
   return (Invoke-Vm $target "$VmSh ctl $target mode $mode" -Quiet:$Quiet)
+}
+
+# ---------------------------------------------------------------- 모델별 준비물
+function Node-MemoryNeed {
+  # node VM 메모리(MB): Gemma 3 270M-it 는 float32 로 읽어 3072MB, GPT-2·모의 모델은 2048MB. 설정 vbox.node_memory_mb 가 더 크면 그 값
+  $byModel = 2048; if ($Model -eq "gemma3") { $byModel = 3072 }
+  $cfgMb = [int](Get-Opt $Cfg.vbox "node_memory_mb" 0)
+  return [Math]::Max($byModel, $cfgMb)
+}
+function Find-HfToken {
+  # Hugging Face 토큰이 어디 있는지만 돌려준다(값은 읽지 않는다): "env" | 파일 경로 | ""
+  if ($env:HF_TOKEN) { return "env" }
+  $f = Join-Path $env:USERPROFILE ".cache\huggingface\token"
+  if ((Test-Path -LiteralPath $f -PathType Leaf) -and (Get-Item -LiteralPath $f).Length -gt 0) { return $f }
+  return ""
+}
+function Hide-Token([string]$line) {
+  # 내려받기 출력에 토큰 모양 문자열이 섞여도 화면에 남기지 않는다
+  return ($line -replace 'hf_[A-Za-z0-9]{8,}', 'hf_***')
 }
 
 # ================================================================ 명령
@@ -308,9 +329,18 @@ function Cmd-Doctor {
     if ($free -ge 8) { Ok "PC 디스크 여유: ${free}GB ($drive)" } else { Bad "PC 디스크 여유가 모자란다: ${free}GB (묶음에 약 8GB 필요)" }
   } catch { Warn "PC 디스크 여유를 읽지 못했다: $drive" }
   if (Test-Path -LiteralPath (Join-Path $Root "frontend\dist\admin\index.html")) { Ok "화면 자산(frontend\dist)" } else { Warn "화면 자산(frontend\dist)이 없다. build 가 컨테이너로 만든다" }
-  if ($Model -eq "gpt2") {
+  if ($Model -ne "mock") {
     if (Test-Path -LiteralPath (Join-Path $Root "lab\models\hf\gpt2\model.safetensors")) { Ok "GPT-2 가중치: 있음(build 가 해시를 확인)" } else { Warn "GPT-2 가중치가 없다. build 가 받는다(인터넷 필요)" }
   }
+  if ($Model -eq "gemma3") {
+    if (Test-Path -LiteralPath (Join-Path $Root "lab\models\hf\gemma-3-270m-it\model.safetensors")) { Ok "Gemma 3 가중치: 있음(build 가 해시를 확인)" }
+    else {
+      $tk = Find-HfToken
+      if ($tk) { Ok "Gemma 3 가중치가 아직 없다. build 가 받는다(Hugging Face 토큰: 있음. 값은 읽지 않는다)" }
+      else { Bad "Gemma 3 가중치도 Hugging Face 토큰도 없다: 모델 페이지(huggingface.co/google/gemma-3-270m-it)에서 약관에 동의하고 Read 토큰을 %USERPROFILE%\.cache\huggingface\token 에 저장하세요" }
+    }
+  }
+  Say "  node 모델 $Model → node 메모리 $(Node-MemoryNeed)MB 기준"
   if (Test-Path -LiteralPath (Join-Path $Bundles "gw\SHA256SUMS")) { Ok "배포 묶음: 있음($Bundles)" } else { Warn "배포 묶음이 아직 없다(build)" }
 
   if ($Kind -eq "virtualbox") {
@@ -325,11 +355,11 @@ function Cmd-Doctor {
         if ($all -notmatch ('"' + [regex]::Escape($name) + '"')) { Bad "VM 이 없다: $name"; continue }
         if ($run -match ('"' + [regex]::Escape($name) + '"')) { Ok "VM 켜짐: $name" } else { Bad "VM 이 꺼져 있다: $name (vm-prepare 또는 VirtualBox 에서 켠다)" }
       }
-      $need = [int](Get-Opt $Cfg.vbox "node_memory_mb" 2048)
+      $need = Node-MemoryNeed
       $info = & $vbm showvminfo $Cfg.vms.node.vbox --machinereadable 2>$null | Out-String
       if ($info -match '(?m)^memory=(\d+)') {
         $mem = [int]$Matches[1]
-        if ($mem -ge $need) { Ok "node 메모리 ${mem}MB" } else { Bad "node 메모리 ${mem}MB (GPT-2 는 ${need}MB 필요. vm-prepare)" }
+        if ($mem -ge $need) { Ok "node 메모리 ${mem}MB (모델 $Model)" } else { Bad "node 메모리 ${mem}MB (모델 $Model 은 ${need}MB 필요. vm-prepare)" }
       }
       $info = & $vbm showvminfo $Cfg.vms.gw.vbox --machinereadable 2>$null | Out-String
       if ($info -match '(?m)^nic4="hostonly"') { Ok "gw 관리망 어댑터(host-only, 4번)" } else { Bad "gw 에 관리망 어댑터가 없다(vm-prepare)" }
@@ -348,6 +378,8 @@ function Cmd-Doctor {
     'ip link show enp0s10 >/dev/null 2>&1 && echo mgmt=yes || echo mgmt=no',
     'test -f ~/n2sf-lab/.n2sf-bundle.json && echo deployed=yes || echo deployed=no',
     'test -d ~/n2sf-lab && echo oldlab=yes || echo oldlab=no',
+    # 큰따옴표를 쓰지 않는다: Windows PowerShell 5.1 은 ssh.exe 인자 안의 큰따옴표를 망가뜨린다
+    'm=$(awk ''/^MemTotal:/{print int($2/1024)}'' /proc/meminfo); l=$(cat /sys/fs/cgroup/memory.max 2>/dev/null); case x$l in x|xmax|x*[!0-9]*) ;; *) l=$((l/1048576)); [ $l -lt $m ] && m=$l ;; esac; echo mem_mb=$m',
     'sudo -n true 2>/dev/null && echo sudo=nopass || echo sudo=password',
     'grep -hiEqs ''^\s*(AllowStreamLocalForwarding\s+(no|remote)|DisableForwarding\s+yes)'' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf && echo streamlocal=blocked || echo streamlocal=ok'
   ) -join "; "
@@ -363,7 +395,13 @@ function Cmd-Doctor {
     $sudo = "비밀번호 필요(push 때 물음)"; if ($kv['sudo'] -eq "nopass") { $sudo = "비밀번호 없음" }
     if ($kv['docker'] -ne "ok") { Bad "${vm}: docker 에 닿지 않는다(사용자가 docker 그룹인지 확인)" }
     else { Ok "${vm}($($kv['host'])) SSH 정상, compose $($kv['compose']), 여유 $($kv['free_mb'])MB, sudo $sudo" }
-    $needMb = 3000; if ($vm -eq "node") { $needMb = 6000 }
+    $needMb = 3000; if ($vm -eq "node") { $needMb = 6000; if ($Model -eq "gemma3") { $needMb = 7000 } }
+    if ($vm -eq "node" -and $kv['mem_mb']) {
+      # 커널이 보는 총량은 할당량보다 조금 작다(3072MB VM ≈ 2.9GB). 모델과 메모리가 맞지 않으면 알린다
+      $memMb = [int]("0" + $kv['mem_mb']); $memNeed = Node-MemoryNeed
+      if ($memMb -lt ($memNeed - 300)) { Bad "node: 메모리 ${memMb}MB 가 모델 $Model 에 모자란다(${memNeed}MB 필요. 실제 VM 은 vm-prepare)" }
+      else { Ok "node: 메모리 ${memMb}MB (모델 $Model 기준 ${memNeed}MB)" }
+    }
     if ([int]("0" + $kv['free_mb']) -lt $needMb) { Bad "${vm}: 디스크 여유가 모자란다($($kv['free_mb'])MB, ${needMb}MB 이상 필요)" }
     if ($vm -eq "gw" -and $kv['mgmt'] -ne "yes") { Bad "gw: 관리망 NIC(enp0s10)가 보이지 않는다(vm-prepare 뒤 gw 를 다시 켠다)" }
     if ($vm -eq "term1" -and $kv['streamlocal'] -ne "ok") { Bad "term1: sshd 가 유닉스 소켓 전달을 막는다(단말 화면 ui 불가. deploy/virtualbox/README.md)" }
@@ -382,7 +420,7 @@ function Cmd-VmPrepare {
   if ($Kind -ne "virtualbox") { Say "vm-prepare 는 실제 VirtualBox VM 에서만 한다(모의는 건너뜀)"; return 0 }
   $vbm = Get-Opt $Cfg.vbox "manage" "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
   if (-not (Test-Path -LiteralPath $vbm)) { Die "VBoxManage 가 없다: $vbm" 3 }
-  $need = [int](Get-Opt $Cfg.vbox "node_memory_mb" 2048)
+  $need = Node-MemoryNeed
   $hip = Get-Opt $Cfg.vbox "hostonly_ip" "192.168.60.1"
   $hmask = Get-Opt $Cfg.vbox "hostonly_mask" "255.255.255.0"
   function Is-Running([string]$name) { return ((& $vbm list runningvms 2>$null | Out-String) -match ('"' + [regex]::Escape($name) + '"')) }
@@ -394,7 +432,7 @@ function Cmd-VmPrepare {
     Say "  $name 이 꺼지지 않았다. VM 안에서 sudo poweroff 뒤 다시 실행한다"
     return $false
   }
-  Step "node 메모리(${need}MB)"
+  Step "node 메모리(${need}MB, 모델 $Model)"
   $node = $Cfg.vms.node.vbox
   $info = & $vbm showvminfo $node --machinereadable 2>$null | Out-String
   if ($info -match '(?m)^memory=(\d+)' -and [int]$Matches[1] -ge $need) { Ok "$node 메모리 $($Matches[1])MB(건너뜀)" }
@@ -452,7 +490,7 @@ function Cmd-Build {
   }
   Step "이미지 만들기(PC Docker)"
   $builds = @(@("n2sf-lab:local", "Dockerfile", "runtime"), @("n2sf-terminal:local", "Dockerfile", "terminal"), @("n2sf-relay-test:local", "Dockerfile", "relay-test"))
-  if ($Model -eq "gpt2") { $builds += ,@("n2sf-node:local", "Dockerfile.node", "") }
+  if ($Model -ne "mock") { $builds += ,@("n2sf-node:local", "Dockerfile.node", "") }
   foreach ($b in $builds) {
     $a = @("build", "-q", "-t", $b[0], "-f", (Join-Path $Root $b[1]))
     if ($b[2]) { $a += @("--target", $b[2]) }
@@ -461,16 +499,32 @@ function Cmd-Build {
     if ($LASTEXITCODE -ne 0) { $id | Select-Object -Last 15 | ForEach-Object { Write-Host "  $_" }; Die "이미지를 만들지 못했다: $($b[0])" }
     Ok "$($b[0])"
   }
-  if ($Model -eq "gpt2") {
+  if ($Model -ne "mock") {
     Step "모델 가중치(고정 리비전, 해시 확인)"
     $ws = (Get-ToolOutput @("lab.tools.vm_bundle", "weights")) -join "" | ConvertFrom-Json
-    foreach ($name in @("gpt2", "distilgpt2")) {
+    # GPT-2(기준선)와 distilgpt2(R01 바꿔치기)는 공개 저장소라 토큰 없이 받는다. Gemma 3 는 약관 동의 계정의 토큰이 있어야 한다
+    $names = @("gpt2", "distilgpt2")
+    if ($Model -eq "gemma3" -or $ws.gemma3.present) { $names += "gemma3" }
+    foreach ($name in $names) {
+      $dir = $ws.$name.folder; if (-not $dir) { $dir = $name }
       if ($ws.$name.ok) { Ok "$name 해시 일치"; continue }
-      Say "  $name 받기(인터넷 필요, 고정 리비전)"
       $a = @("run", "--rm", "-v", "${Root}:/work", "-w", "/work", "-e", "PYTHONIOENCODING=utf-8", "-e", "HF_HUB_OFFLINE=0", "-e", "TRANSFORMERS_OFFLINE=0",
-             "-e", "HF_HOME=/tmp/hf", "n2sf-node:local", "python", "-m", "backend.node.serving.fetch", $name, "--out", "lab/models/hf/$name")
-      & docker @a 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Host "  $_" }
-      if ($LASTEXITCODE -eq 0) { Ok "$name 받음(해시 일치)" }
+             "-e", "HF_HOME=/tmp/hf")
+      if ($name -eq "gemma3") {
+        # 토큰은 이미지 층·묶음·로그에 남기지 않는다: 환경 변수 이름만 넘기거나(값은 docker 가 이 창의 환경에서 읽는다) 파일을 읽기 전용으로 붙인다
+        $tk = Find-HfToken
+        if (-not $tk) {
+          Warn "Gemma 3 를 받지 못했다: Hugging Face 토큰이 없다. 모델 페이지(huggingface.co/google/gemma-3-270m-it)에서 약관에 동의하고 Read 토큰을 %USERPROFILE%\.cache\huggingface\token 에 저장하세요(node 는 모의 모델로 물러난다. 다른 모델 묶음은 그대로 만든다)"
+          continue
+        }
+        if ($tk -eq "env") { $a += @("-e", "HF_TOKEN") } else { $a += @("-v", "${tk}:/run/secrets/hf_token:ro", "-e", "HF_TOKEN_PATH=/run/secrets/hf_token") }
+        Say "  $name 받기(인터넷 필요, 고정 리비전, 약 540MB. 토큰: 있음)"
+      } else { Say "  $name 받기(인터넷 필요, 고정 리비전)" }
+      $a += @("n2sf-node:local", "python", "-m", "backend.node.serving.fetch", $name, "--out", "lab/models/hf/$dir")
+      & docker @a 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Host "  $(Hide-Token ([string]$_))" }
+      $code = $LASTEXITCODE
+      if ($code -eq 0) { Ok "$name 받음(해시 일치)" }
+      elseif ($name -eq "gemma3") { Warn "Gemma 3 를 받지 못했다(위 안내. 401·403 이면 약관 동의와 Read 토큰을 확인. node 는 모의 모델로 물러난다)" }
       elseif ($name -eq "gpt2") { Warn "gpt2 를 받지 못했다(node 는 모의 모델로 물러나고 status 에 보인다)" }
       else { Warn "distilgpt2 를 받지 못했다(R01 바꿔치기 모델이 없다)" }
     }
@@ -881,12 +935,66 @@ function Show-ModelState {
   if ($line) { Say "  gw $($line.Trim())" } else { Warn "gw 의 운영 중 정책을 읽지 못했다" }
 }
 
+function Cmd-HfToken {
+  # Gemma 3(게이트 저장소)를 받을 Hugging Face Read 토큰. 값은 화면·기록에 찍지 않는다
+  #   status: 어디 있는지만 / save: 클립보드의 토큰을 %USERPROFILE%\.cache\huggingface\token 에 / check: 받을 수 있는지 HTTP 상태만
+  $what = "status"; if ($Rest.Count -gt 0) { $what = $Rest[0].ToLower() }
+  $file = Join-Path $env:USERPROFILE ".cache\huggingface\token"
+  $shown = "%USERPROFILE%\.cache\huggingface\token"
+  $page = "huggingface.co/google/gemma-3-270m-it"
+  if ($what -eq "status") {
+    $tk = Find-HfToken
+    if ($tk -eq "env") { Ok "Hugging Face 토큰: 있음(환경 변수 HF_TOKEN. 값은 읽지 않는다)"; return 0 }
+    if ($tk) { Ok "Hugging Face 토큰: 있음($shown. 값은 읽지 않는다)"; return 0 }
+    Warn "Hugging Face 토큰: 없음. 모델 페이지($page)에서 약관에 동의하고 Read 토큰을 만든 뒤 hf-token save"
+    return 1
+  }
+  if ($what -eq "save") {
+    # 블록을 붙여 넣으면 클립보드가 블록으로 바뀌므로, 이 명령이 기다렸다가 토큰을 클립보드에서 읽는다
+    Add-Type -AssemblyName System.Windows.Forms
+    Read-Host "브라우저의 토큰 화면에서 Copy 를 누른 뒤 이 창을 누르고 Enter(토큰을 이 창에 붙여 넣지 않는다)" | Out-Null
+    $t = ([System.Windows.Forms.Clipboard]::GetText() + "").Trim()
+    $looks = $t -match '^hf_[A-Za-z0-9]{20,}$'
+    if (-not $looks) { $t = $null }
+    if (-not $looks) { Bad "클립보드에 hf_ 로 시작하는 토큰이 없다. 토큰 화면에서 Copy 를 다시 누른 뒤 hf-token save"; return 1 }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
+    [System.IO.File]::WriteAllText($file, $t)  # BOM 없는 UTF-8. 사용자 폴더 안이라 다른 일반 사용자는 읽지 못한다
+    $t = $null
+    [System.Windows.Forms.Clipboard]::Clear()
+    Ok "토큰을 $shown 에 저장했다(값은 찍지 않는다). 클립보드를 비웠다. 다음: hf-token check"
+    return 0
+  }
+  if ($what -eq "check") {
+    $tk = Find-HfToken
+    if (-not $tk) { Bad "Hugging Face 토큰이 없다. 모델 페이지($page)에서 약관에 동의하고 Read 토큰을 저장하세요(hf-token save)"; return 1 }
+    if ($tk -eq "env") { $t = "$env:HF_TOKEN".Trim() } else { $t = ([System.IO.File]::ReadAllText($tk)).Trim() }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    # 내려받기와 같은 주소에 HEAD 한 번(토큰은 이 요청의 Authorization 머리에만 쓴다)
+    $req = [System.Net.HttpWebRequest]::Create("https://$page/resolve/main/config.json")
+    $req.Method = "HEAD"; $req.Timeout = 20000
+    $req.Headers.Add("Authorization", "Bearer $t")
+    $t = $null
+    $code = 0
+    try { $resp = $req.GetResponse(); $code = [int]$resp.StatusCode; $resp.Close() }
+    catch [System.Net.WebException] {
+      if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+      else { Bad "huggingface.co 에 닿지 않는다(인터넷 연결 확인: $($_.Exception.Status))"; return 1 }
+    }
+    if ($code -eq 200) { Ok "Gemma 3 를 받을 수 있다(HTTP 200, 토큰: 있음). 다음: build"; return 0 }
+    if ($code -eq 401) { Bad "Hugging Face 가 토큰을 받지 않았다(HTTP 401: 토큰이 틀렸거나 만료·삭제됨). 모델 페이지($page)에서 약관에 동의하고 Read 토큰을 저장하세요(hf-token save)"; return 1 }
+    if ($code -eq 403) { Bad "이 계정은 아직 이 모델을 받을 수 없다(HTTP 403: 약관 미동의 또는 승인 대기). 모델 페이지($page)에서 약관에 동의하고 Read 토큰을 저장하세요"; return 1 }
+    Bad "확인 실패(HTTP $code)"
+    return 1
+  }
+  Die "사용: hf-token <status|save|check>" 2
+}
 function Cmd-Model {
   # node 모델 보기·시간 재기·바꾸기. 바꾸기는 열쇠·이미지를 그대로 두고(build -Force 없이) 정책 기본 판과 node 의 .env 만 바꾼다.
-  # 순서는 언제나 '둘 다 승인된 상태'를 거친다: gpt2 로는 정책 먼저(GPT-2 해시 승인) → node, mock 으로는 node 먼저 → 정책.
+  # 순서는 언제나 '지금 모델과 새 모델이 둘 다 승인된 상태'를 거친다:
+  #   gpt2·gemma3 로는 정책 먼저(두 공개 모델 해시를 함께 승인) → node → 정책(새 모델만), mock 으로는 node 먼저 → 정책.
   # 판정 의미는 같다. 승인 목록에 없는 모델(R01 바꿔치기)은 어느 쪽이든 D-DRF 다
   $what = "status"; if ($Rest.Count -gt 0) { $what = $Rest[0].ToLower() }
-  if (@("status", "test", "gpt2", "mock") -notcontains $what) { Die "사용: model <status|test|gpt2|mock>" 2 }
+  if (@("status", "test", "gpt2", "gemma3", "mock") -notcontains $what) { Die "사용: model <status|test|gpt2|gemma3|mock>" 2 }
   if ($what -eq "status") { Show-ModelState; return 0 }
   if ($what -eq "test") {
     # 단말 → 게이트웨이 → 릴레이 → 노드 → 반입 검증까지 정상 요청 3건(send OK 와 같은 길). PC 에서 잰 시간이라 SSH·컨테이너 실행 1~2초가 더해진다
@@ -908,18 +1016,22 @@ function Cmd-Model {
     $max = ($times | Measure-Object -Maximum).Maximum
     Say "가장 느린 응답: ${max}초 (단말 시간 제한 20초. 기준: 10초 미만이면 그대로 시연)"
     if ($bad -gt 0) { Bad "정상 요청 $bad 건이 PASS 가 아니었다(시간 초과일 수 있다). model mock 으로 바꾸고 다시 model test"; return 1 }
-    if ($max -ge 10) { Warn "10초 이상 걸렸다. 발표 중 시간 초과 위험: model mock 으로 바꾼다(되돌리기 model gpt2)"; return 1 }
+    if ($max -ge 10) { Warn "10초 이상 걸렸다. 발표 중 시간 초과 위험: model mock 으로 바꾼다(되돌리기 model gpt2 또는 model gemma3)"; return 1 }
     Ok "10초 미만: 지금 모델로 시연해도 된다"
     return 0
   }
   Need-Docker; Need-PcState
   $rc = Invoke-Vm "node" "$VmSh model $what --check"
   if ($rc -ne 0) { Die "node 모델을 $what 로 바꿀 수 없다(위 안내)" 3 }
-  if ($what -eq "gpt2") {
-    Step "1/2 정책: GPT-2 해시를 승인 모델에 더해 PC 에서 서명 → gw"
-    $rc = Send-Policy @() "gpt2"; if ($rc -ne 0) { Die "정책을 보내지 못했다(node 는 그대로다)" }
-    Step "2/2 node 를 GPT-2 로 다시 띄운다(1~2분)"
-    $rc = Invoke-Vm "node" "$VmSh model gpt2"
+  $label = @{ "gpt2" = "GPT-2 124M"; "gemma3" = "Gemma 3 270M-it"; "mock" = "모의 모델" }[$what]
+  if ($what -ne "mock") {
+    Step "1/3 정책: GPT-2·Gemma 3 해시를 함께 승인 모델에 두고 PC 에서 서명 → gw(바꾸는 동안 지금 모델도 승인)"
+    $rc = Send-Policy @() "gpt2,gemma3"; if ($rc -ne 0) { Die "정책을 보내지 못했다(node 는 그대로다)" }
+    Step "2/3 node 를 $label 로 다시 띄운다(1~2분. Gemma 3 는 읽는 데 더 걸린다)"
+    $rc = Invoke-Vm "node" "$VmSh model $what"
+    if ($rc -ne 0) { Die "node 를 바꾸지 못했다(logs node 로 본다. 정책은 두 모델 승인 상태로 남아 있다: model $what 을 다시 실행)" }
+    Step "3/3 정책: 승인 모델을 $label 만 남겨 PC 에서 서명 → gw"
+    $rc = Send-Policy @() $what
   } else {
     Step "1/2 node 를 모의 모델로 다시 띄운다(모의 모델은 원래 승인 목록에 있다)"
     $rc = Invoke-Vm "node" "$VmSh model mock"
@@ -930,7 +1042,7 @@ function Cmd-Model {
   if ($rc -ne 0) { Die "모델 바꾸기 실패(model status 로 지금 상태를 본다)" }
   Step "확인"
   Show-ModelState
-  Say "열쇠·이미지는 그대로다. 단말 화면 결과의 '모델 응답 · <모델>' 도 바뀐다. 되돌리기: model $(if ($what -eq 'gpt2') { 'mock' } else { 'gpt2' })"
+  Say "열쇠·이미지는 그대로다. 단말 화면 결과의 '모델 응답 · <모델>' 도 $label 로 바뀐다. 다른 모델: model gpt2 | model gemma3 | model mock"
   return 0
 }
 
@@ -987,6 +1099,7 @@ switch ($Command.ToLower()) {
   "model" { $code = Cmd-Model }
   "clip" { $code = Cmd-Clip }
   "open" { $code = Cmd-Open }
+  "hf-token" { $code = Cmd-HfToken }
   default { Write-Host "모르는 명령: $Command"; Cmd-Help | Out-Null; $code = 2 }
 }
 exit ([int]($code | Select-Object -Last 1))

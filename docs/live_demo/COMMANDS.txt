@@ -207,7 +207,7 @@ ssh -t -p $PORT n2sflab@127.0.0.1 "sudo date -u -s @$([DateTimeOffset]::UtcNow.T
 
 
 # =====================================================================
-# [2-11] node 메모리 2048MB, gw 관리망 어댑터(host-only 192.168.60.1) 준비. 필요한 VM 만 잠깐 껐다 켠다
+# [2-11] node 메모리(설정 model 이 gpt2 면 2048MB, gemma3 면 3072MB), gw 관리망 어댑터(host-only 192.168.60.1) 준비. 필요한 VM 만 잠깐 껐다 켠다
 # 실행 위치: [PC PowerShell(관리자)]  (관리망 어댑터를 새로 만들 때 관리자 권한이 필요하다)
 # 바꿀 값: $REPO (코드 폴더)
 # =====================================================================
@@ -702,3 +702,76 @@ Remove-Item Env:N2SF_CONFIG -ErrorAction SilentlyContinue
 $REPO = "C:\n2sf\gateway_project"
 Set-Location $REPO
 & "$env:ProgramFiles\Git\bin\bash.exe" scripts/vm_rehearsal.sh
+
+
+# =====================================================================
+# [9-1] (Gemma 3) 모델 페이지 열기: 로그인한 뒤 약관 동의 단추를 누른다
+# 실행 위치: [PC PowerShell]
+# 바꿀 값: 없음
+# =====================================================================
+Start-Process "https://huggingface.co/google/gemma-3-270m-it"
+
+
+# =====================================================================
+# [9-2] (Gemma 3) Read 토큰 만드는 화면 열기: Create new token → Read → 이름 → Create → Copy
+# 실행 위치: [PC PowerShell]
+# 바꿀 값: 없음
+# =====================================================================
+Start-Process "https://huggingface.co/settings/tokens"
+
+
+# =====================================================================
+# [9-3] (Gemma 3) 토큰을 PC 파일에 저장. 이 블록을 붙여 넣고, 기다리라는 말이 나오면 브라우저에서 Copy → 이 창에서 Enter
+# 실행 위치: [PC PowerShell]
+# 바꿀 값: $REPO (코드 폴더). 토큰 값은 이 파일에도 창에도 붙여 넣지 않는다
+# =====================================================================
+$REPO = "C:\n2sf\gateway_project"
+Set-Location $REPO
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\virtualbox\n2sf.ps1 hf-token save
+
+
+# =====================================================================
+# [9-4] (Gemma 3) 토큰으로 모델을 받을 수 있는지(HTTP 200 이면 됨. 값은 보이지 않는다)
+# 실행 위치: [PC PowerShell]
+# 바꿀 값: $REPO (코드 폴더)
+# =====================================================================
+$REPO = "C:\n2sf\gateway_project"
+Set-Location $REPO
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\virtualbox\n2sf.ps1 hf-token status
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\virtualbox\n2sf.ps1 hf-token check
+
+
+# =====================================================================
+# [9-5] (Gemma 3) 설정 파일의 model 을 gemma3 로 바꾸기(리허설 모의 창이면 모의 설정을 바꾼다)
+# 실행 위치: [PC PowerShell]
+# 바꿀 값: $REPO (코드 폴더)
+# =====================================================================
+$REPO = "C:\n2sf\gateway_project"
+Set-Location $REPO
+$cfgFile = ".\deploy\virtualbox\n2sf.config.json"; if ($env:N2SF_CONFIG) { $cfgFile = $env:N2SF_CONFIG }
+$cfgPath = (Resolve-Path $cfgFile).Path
+[IO.File]::WriteAllText($cfgPath, ([IO.File]::ReadAllText($cfgPath) -replace '"model":\s*"[a-z0-9]+"', '"model": "gemma3"'))
+Select-String -Path $cfgPath -Pattern '"model"'
+
+
+# =====================================================================
+# [9-6] (Gemma 3) 이미 올린 게이트웨이의 node 를 Gemma 3 로 바꾸기(model gemma3). 열쇠는 그대로, 1~3분
+# 실행 위치: [PC PowerShell]
+# 바꿀 값: $REPO (코드 폴더)
+# =====================================================================
+$REPO = "C:\n2sf\gateway_project"
+Set-Location $REPO
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\virtualbox\n2sf.ps1 model gemma3
+
+
+# =====================================================================
+# [9-7] (Gemma 3 를 그만 쓸 때) 설정 파일의 model 을 gpt2 로 되돌리기
+# 실행 위치: [PC PowerShell]
+# 바꿀 값: $REPO (코드 폴더)
+# =====================================================================
+$REPO = "C:\n2sf\gateway_project"
+Set-Location $REPO
+$cfgFile = ".\deploy\virtualbox\n2sf.config.json"; if ($env:N2SF_CONFIG) { $cfgFile = $env:N2SF_CONFIG }
+$cfgPath = (Resolve-Path $cfgFile).Path
+[IO.File]::WriteAllText($cfgPath, ([IO.File]::ReadAllText($cfgPath) -replace '"model":\s*"[a-z0-9]+"', '"model": "gpt2"'))
+Select-String -Path $cfgPath -Pattern '"model"'

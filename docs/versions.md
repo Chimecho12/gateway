@@ -11,6 +11,7 @@
 | Presidio | `presidio-analyzer==2.2.366` | `requirements-dlp.txt` | MIT | dlp-svc 선택 엔진(w2-dev-a). 설치하지 않아도 기본 시험 통과 |
 | 공개 소형 언어 모델 gpt2 | `openai-community/gpt2` 리비전 `607a30d783dfa663caf39e06633721c8d4cfcd7e`, `model.safetensors` SHA-256 `248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707`(548,105,171 바이트) | `backend/node/serving/engine.py` `PINS["gpt2"]` | MIT | 노드 서빙(FR-LAB-07), 승인 모델 해시 |
 | 공개 소형 언어 모델 distilgpt2 | `distilbert/distilgpt2` 리비전 `2290a62682d06624634c1f46a6ad5be0f47f38aa`, `model.safetensors` SHA-256 `e1ff18884359fe8beb795a5f414feb85a6ce3d929ad019c0d958c039d2b94a1b`(352,824,413 바이트) | `PINS["distilgpt2"]` | Apache-2.0 | R01 승인되지 않은 모델(D-DRF) |
+| 지시 학습 소형 언어 모델 Gemma 3 270M-it | `google/gemma-3-270m-it` 리비전 `ac82b4e820549b854eebf28ce6dedaf9fdfa17b3`, `model.safetensors` SHA-256 `700b710a9a99c295ed546647aa81cacf9f81f4c573ea2be613a0e2517a44afab`(536,223,056 바이트, 공식 저장소 LFS oid 와 대조). 게이트 저장소(약관 동의 계정의 Read 토큰 필요) | `PINS["gemma3"]` | Gemma Terms of Use | 노드 서빙 선택 모델(`deploy/compose.gemma3.yml`), 승인 모델 해시. transformers 5.25.1 이 Gemma3 를 지원해 `requirements-node.txt` 는 그대로 |
 | transformers / torch / safetensors / tokenizers / huggingface_hub / numpy | 5.25.1 / 2.15.0(CPU) / 0.8.0 / 0.23.3 / 2.5.0 / 2.5.5 | `requirements-node.txt` | Apache-2.0 / BSD-3-Clause / Apache-2.0 / Apache-2.0 / Apache-2.0 / BSD-3-Clause | 노드 서빙 선택 의존성. 기본 requirements.txt 에 없음 |
 | OHTTP 구현 | 저장소 안 `backend/ohttp`(RFC 9458 캡슐, RFC 9292 Binary HTTP), HPKE 는 `pyhpke==0.6.5` | `requirements.txt` | 저장소 코드 / MIT(pyhpke) | KEM 0x0020(X25519), KDF 0x0001(HKDF-SHA256), AEAD 0x0001(AES-128-GCM) |
 | cryptography | 51.0.0 | `requirements.txt` | Apache-2.0 또는 BSD-3-Clause | Ed25519 서명, HPKE 하부 |
@@ -32,15 +33,23 @@ PyJWT 하한은 2.15.1이며 python-multipart는 설치하지 않는다.
 pip install -r requirements.txt -r requirements-node.txt
 python -m backend.node.serving.fetch gpt2 --out lab/models/hf/gpt2
 python -m backend.node.serving.fetch distilgpt2 --out lab/models/hf/distilgpt2
+# Gemma 3 270M-it: 게이트 저장소. 토큰은 HF_TOKEN 환경 변수나 %USERPROFILE%\.cache\huggingface\token 에서만 읽는다
+python -m backend.node.serving.fetch gemma3 --check-token   # 있음/없음과 HTTP 상태만
+python -m backend.node.serving.fetch gemma3 --out lab/models/hf/gemma-3-270m-it
 ```
 
-받은 뒤 `model.safetensors` 의 SHA-256 이 위 값과 다르면 도구가 파일을 지우고 실패한다. 서빙은 `trust_remote_code` 를 쓰지 않고 safetensors 만 읽으며(`use_safetensors=True`, `local_files_only=True`), 출력은 greedy 32~64 토큰, 입력은 앞쪽을 잘라 256 토큰 이하로 맞춘다. `lab/models/hf/`, `*.safetensors`, `*.bin` 은 `.gitignore` 에 있다.
+Windows PC 에서는 `deploy/virtualbox/n2sf.ps1 build` 가 같은 도구를 노드 이미지 안에서 부른다(토큰은 환경 변수 이름이나 읽기 전용 파일 마운트로만 넘긴다). Gemma 3 는 `tokenizer.json`, `tokenizer_config.json`, `tokenizer.model`, `special_tokens_map.json`, `added_tokens.json`, `generation_config.json`, `chat_template.jinja` 를 함께 받는다(`PINS["gemma3"].files`). 401·403 이면 모델 페이지에서 약관에 동의하고 Read 토큰을 저장하라고 알린다.
+
+받은 뒤 `model.safetensors` 의 SHA-256 이 위 값과 다르면 도구가 파일을 지우고 실패한다. 서빙은 `trust_remote_code` 를 쓰지 않고 safetensors 만 읽으며(`use_safetensors=True`, `local_files_only=True`), 출력은 greedy 다. GPT-2 는 요청에 상한(`max_tokens`)이 없으면 32~48 토큰이고 입력은 앞쪽을 잘라 256 토큰 이하로 맞춘다. Gemma 3 는 64 토큰 이하이고, chat template 을 적용한 프롬프트와 출력을 합해 256 토큰 이하로 맞춘다(넘으면 프롬프트 앞쪽을 자른다). `lab/models/hf/`, `*.safetensors`, `*.bin` 은 `.gitignore` 에 있다.
 
 ## 같은 입력 10회 같은 출력(EV04)
 
 `N2SF_GPT2_DIR=lab/models/hf/gpt2 pytest -m heavy testkit/scenarios/test_serving.py` 로 확인한다. 2026-12-04 에 위 판으로 2건 통과(gpt2 10회 같은 출력, distilgpt2 해시가 승인 해시와 다름).
 
+Gemma 3 는 `N2SF_GEMMA3_DIR=lab/models/hf/gemma-3-270m-it pytest -m heavy testkit/scenarios/test_gemma3.py` 로 확인한다(노드 이미지 안, CPU 1개 할당량). 2026-12-06 에 위 판으로 통과(템플릿을 적용한 같은 입력 10회 같은 출력, 가중치 해시 = 승인 해시). 같은 실행에서 GPT-2 의 heavy 2건도 다시 통과했다.
+
 ## 라이선스 메모
 
 - gpt2(MIT)와 distilgpt2(Apache-2.0)는 모델 카드의 표기를 따랐다. 가중치는 저장소에 넣지 않으므로 재배포 의무는 생기지 않는다.
+- Gemma 3 270M-it 는 Gemma Terms of Use 를 따른다. 가중치는 저장소에 넣지 않는다. VM 묶음(가중치 포함)은 팀 내부 VM 으로만 보낸다. 묶음을 바깥에 넘길 때는 약관 3.1 의 재배포 조건(사용 제한 조항, 약관 사본, 고지 파일)을 지킨다(`deploy/README.md` 'GPT-2 → Gemma 3 전환 근거와 DeepProve 대응 메모').
 - Keycloak realm 파일에는 비밀번호가 없다(`${N2SF_KC_PW_*}` 자리표시자). provision 이 무작위 값으로 `state/iam/keycloak.env`(커밋하지 않음)를 만들고 가져오기 때 주입한다(R1-L3).

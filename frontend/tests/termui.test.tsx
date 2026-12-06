@@ -120,6 +120,22 @@ describe("업무 단말 화면", () => {
     expect(screen.getByRole("region", { name: "지난 질의(이 탭에서만)" }).textContent).toContain("Summarize the training program.");
   });
 
+  it("응답한 모델 이름을 사람이 읽는 이름과 식별자로 보인다(GPT-2·Gemma 3)", async () => {
+    for (const [id, label] of [
+      ["gemma-3-270m-it", "Gemma 3 270M-it"],
+      ["gpt2", "GPT-2 124M"],
+    ]) {
+      mockTerm(INFO, () => ({ body: { ...PASS, model_id: id, answer: "Paris." } }));
+      const { unmount } = render(<App />);
+      await typeAndSend("What is the capital of France?");
+      const head = await screen.findByTestId("answer-model");
+      expect(head.textContent).toContain(label);
+      expect(head.textContent).toContain(`(${id})`);
+      expect(screen.getByTestId("answer").textContent).toBe("Paris.");
+      unmount();
+    }
+  });
+
   it("BLOCK 이면 판정 위치와 코드 설명을 보이고 모델 응답은 없다", async () => {
     mockTerm(INFO, () => ({ body: BLOCK }));
     render(<App />);

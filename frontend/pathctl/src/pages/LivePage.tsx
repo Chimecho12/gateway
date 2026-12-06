@@ -13,6 +13,7 @@ import { StageTrail } from "../../../shared/components/StageTrail";
 import { CLAIMS } from "../../../shared/claims";
 import { RESULT_LABEL, codeInfo, toneOfResult } from "../../../shared/codes";
 import { fmtTime, shortRef } from "../../../shared/format";
+import { approvedModelsOf } from "../../../shared/models";
 import { href, navigate } from "../../../shared/router";
 import { stoppedRow, traceRows } from "../../../shared/trace";
 import type { ApprovalsView, LiveRequest, LiveView } from "../../../shared/types/api";
@@ -110,6 +111,7 @@ function Latest({ r }: { r: LiveRequest }) {
           {r.ohttp ? "OHTTP 캡슐" : r.transport === "plain" ? "평문(경로 ①)" : `OHTTP 아님(${r.transport ?? "-"})`}
         </span>
         <span>목적지 {r.dest_id ?? "-"}</span>
+        <span title={`정책 ${r.policy_version ?? "-"}`}>승인 모델 {approvedModelsOf(r.policy_version)}</span>
         <span className="muted">{fmtTime(r.first_ts)}</span>
       </div>
       <p className="live-where">
@@ -204,7 +206,9 @@ export function LivePage() {
               재개 승인 대기 목록{approvals.data ? ` (${pending}건)` : ""}
             </a>
           ) : null}
-          <div className="label">목적지 상태{v ? ` · 정책 ${v.policy_version}` : ""}</div>
+          <div className="label">
+            목적지 상태{v ? ` · 정책 ${v.policy_version} · 승인 모델 ${approvedModelsOf(v.policy_version)}` : ""}
+          </div>
         </div>
       </div>
       {latest ? <Latest r={latest} /> : <div className="card muted">{v ? "pathmon 이 받은 요청이 아직 없다. 업무 단말 화면에서 질문을 보낸다." : "불러오는 중…"}</div>}
@@ -232,6 +236,11 @@ export function LivePage() {
             { key: "c", header: "코드", render: (r) => <CodeList codes={r.codes} empty="-" /> },
             { key: "o", header: "OHTTP", render: (r) => (r.ohttp ? "예" : "아니오") },
             { key: "d", header: "목적지", render: (r) => r.dest_id ?? "-" },
+            {
+              key: "m",
+              header: "정책 판의 승인 모델",
+              render: (r) => <span title={`정책 ${r.policy_version ?? "-"}`}>{approvedModelsOf(r.policy_version)}</span>,
+            },
           ]}
         />
       </div>

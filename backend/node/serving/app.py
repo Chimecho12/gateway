@@ -1,6 +1,6 @@
 """OpenAI 호환 최소 서빙 API(FR-LAB-06). 노드 안 127.0.0.1 에만 묶는다.
 
-  POST /v1/chat/completions  {"model"?, "messages": [...], "max_tokens"? (32~64)} -> chat.completion
+  POST /v1/chat/completions  {"model"?, "messages": [...], "max_tokens"? (32~64, 없으면 모델 기본)} -> chat.completion
   GET  /v1/models            {"data": [{"id", "object": "model", "model_hash"}]}
   GET  /healthz
 탐욕 디코딩이라 같은 입력에는 같은 출력이 나온다(EV04). 응답 id 는 입력·출력 해시로 만든다(시각 없음).
@@ -39,10 +39,13 @@ def create_app(engine: Engine) -> FastAPI:
         try:
             body = json.loads(raw)
             messages = validate_messages(body.get("messages"))
-            n = clamp_tokens(body.get("max_tokens"))
+            n = None if body.get("max_tokens") is None else clamp_tokens(body.get("max_tokens"))  # 없으면 모델마다 기본(GPT-2 48, Gemma 3 64)
         except (ValueError, TypeError, AttributeError):
             return JSONResponse({"error": {"code": "bad_request"}}, status_code=400)
-        text = engine.generate(messages, n)
+        try:
+            text = engine.generate(messages, n)
+        except ValueError:  # 대화 형식 모델(Gemma 3)은 사용자 글이 없는 메시지를 받지 않는다
+            return JSONResponse({"error": {"code": "bad_request"}}, status_code=400)
         digest = hashlib.sha256(json.dumps([messages, text], ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
         return {
             "id": f"chatcmpl-{digest}",

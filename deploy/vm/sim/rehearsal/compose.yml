@@ -67,7 +67,7 @@ services:
   node:
     <<: *host
     hostname: n2sf-node
-    mem_limit: 2048m  # vm-prepare 가 실제 node VM 에 주는 메모리와 같다(GPT-2)
+    mem_limit: ${N2SF_RH_NODE_MEM:-2048m}  # vm-prepare 가 실제 node VM 에 주는 메모리와 같다(GPT-2 2048m, Gemma 3 3072m. vm_rehearsal.sh 가 정한다)
     environment: {N2SF_SIM_ROLE: node, N2SF_SIM_VM: node}
     ports: ["127.0.0.1:2235:22"]
     volumes: [*key, "node-docker:/var/lib/docker"]

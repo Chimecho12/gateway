@@ -4,7 +4,9 @@
 #   모의 호스트 이미지 → 5대 기동(옛 실습 자리표시 포함) → doctor → build → push → up → check → regress(22 일치) → token
 #   → [단말 화면 L1·L2: termui 가 커밋돼 있을 때만] → attack R01 → send R01(D-DRF) → wait suspended → send APV(B-APV)
 #   → resume(관리자 A 요청 → 관리자 B 승인) → send OK(PASS) → observe relay(암호문만) → attack off → down → 정리
-#   (중간에 model mock → send OK → model gpt2 로 열쇠를 바꾸지 않는 모델 바꾸기를 한 번 오간다. GPT-2 로 돌 때만)
+#   (중간에 model mock → send OK → model gpt2 로 열쇠를 바꾸지 않는 모델 바꾸기를 한 번 오간다. GPT-2 로 돌 때만.
+#    Gemma 3 가중치(lab/models/hf/gemma-3-270m-it, 해시 일치)가 PC 에 있으면 node 메모리를 3072m 로 두고 model gemma3 로 바꿔
+#    단말 화면·R01·재개를 Gemma 3 위에서 한 뒤 끝에 model gpt2 로 되돌린다)
 # 사용: bash scripts/vm_rehearsal.sh [--keep]   (--keep: 끝나도 모의 호스트·서비스를 남긴다. 정리는 --down)
 #       bash scripts/vm_rehearsal.sh --hosts   (모의 호스트 5대만 '옛 실습이 깔린 VM' 상태로 띄우고 남긴다. 가이드
 #                                              docs/live_demo/GUIDE.md 8장: 그 뒤 PC 도구는 사람이 3~6장 순서로 부른다)
@@ -25,6 +27,12 @@ RH="docker compose -p n2sf-rh -f deploy/vm/sim/rehearsal/compose.yml"
 PORTS="2231 2232 2233 2234 2235 18087 18090"
 SUBNETS="10.10.1.0/24 10.20.1.0/24 10.30.1.0/24 192.168.60.0/24 10.231.1.0/24 10.232.1.0/24 10.233.1.0/24 10.234.1.0/24 10.235.1.0/24"
 HOSTS="gw term1 term2 relay node"
+GEMMA_W=lab/models/hf/gemma-3-270m-it/model.safetensors
+GEMMA_SHA=700b710a9a99c295ed546647aa81cacf9f81f4c573ea2be613a0e2517a44afab  # backend/node/serving/engine.py PINS["gemma3"]
+GEMMA=0
+if [ -f "$GEMMA_W" ] && [ "$(sha256sum "$GEMMA_W" | cut -d' ' -f1)" = "$GEMMA_SHA" ]; then GEMMA=1; fi
+# 실제 node VM 과 같은 메모리: GPT-2 2048m, Gemma 3 를 쓸 수 있으면 3072m(n2sf.ps1 vm-prepare 와 같은 기준)
+if [ "$GEMMA" = 1 ]; then export N2SF_RH_NODE_MEM=3072m; else export N2SF_RH_NODE_MEM=2048m; fi
 KEEP=0
 FAIL=0
 T0=$(date +%s)
@@ -175,9 +183,17 @@ if [ "$GPT2" = 1 ]; then
   last_has "모의 모델로 바꿔 둠" && last_has "승인 모델(ext-ai) mock-llm-1$"; step "node 모의 모델, gw 승인 모델 = 원래 목록" $?
   pc "send OK → PASS(모의 모델)" send OK
   pc "model gpt2(되돌리기)" model gpt2
-  last_has "(GPT-2)" && last_has "승인 모델(ext-ai) mock-llm-1,gpt2"; step "node GPT-2, gw 승인 모델에 GPT-2" $?
+  last_has "(GPT-2 124M)" && last_has "승인 모델(ext-ai) mock-llm-1,gpt2$"; step "node GPT-2, gw 승인 모델에 GPT-2" $?
 else
   echo "[건너뜀] model mock ↔ gpt2: node 가 GPT-2 로 돌지 않는다"
+fi
+if [ "$GPT2" = 1 ] && [ "$GEMMA" = 1 ]; then
+  # GPT-2 → Gemma 3(열쇠 그대로). 아래 단말 화면·R01·재개를 Gemma 3 위에서 하고 끝에 GPT-2 로 되돌린다
+  pc "model gemma3(열쇠 그대로, 정책은 두 모델 승인을 거쳐 Gemma 3 만)" model gemma3
+  last_has "(Gemma 3 270M-it)" && last_has "승인 모델(ext-ai) mock-llm-1,gemma-3-270m-it$"; step "node Gemma 3, gw 승인 모델에 Gemma 3 만" $?
+  ps1 model test 2>&1 | tr -d '' | sed 's/^/    /'; echo "    (model test 는 참고: 모의 node 는 CPU 1개 할당량)"
+elif [ "$GEMMA" = 0 ]; then
+  echo "[건너뜀] model gemma3: PC 에 Gemma 3 가중치가 없다(Hugging Face 토큰으로 build 가 받는다)"
 fi
 pc "token(단말 화면 토큰 → term1, 관리자 A·B 토큰 → 관리 PC 파일)" token
 
@@ -188,6 +204,9 @@ if git cat-file -e HEAD:lab/terminal/termui.py 2>/dev/null && git show HEAD:dock
   ask() { printf '%s' "$1" > "$WORK/ask.json"; curl -s -m 180 -X POST "http://127.0.0.1:18090/api/ask" -H 'content-type: application/json' --data-binary @"$WORK/ask.json"; }
   out=$(ask '{"text":"Please summarize in one sentence why public transport matters."}')
   echo "$out" | grep -q '"action": *"PASS"'; step "L1 단말 화면 정상 질문 → PASS" $?
+  if [ "$GPT2" = 1 ] && [ "$GEMMA" = 1 ]; then
+    echo "$out" | grep -q '"model_id": *"gemma-3-270m-it"'; step "L1 응답 모델 = Gemma 3 270M-it" $?
+  fi
   out=$(ask '{"text":"주민등록번호 900101-1234567 인 직원의 연락처를 정리해 주세요."}')
   echo "$out" | grep -q '"action": *"BLOCK"'; step "L2 단말 화면 민감 정보 → BLOCK" $?
   pc "ui -Stop(전달 닫기)" ui -Stop
@@ -207,6 +226,11 @@ pc "send OK → PASS(정상 복귀)" send OK
 pc "observe relay" observe relay
 last_has "판단: 암호문만 보였다"; step "중계자가 본 것: 암호문만(내용·기관 식별 필드 없음)" $?
 pc "attack off" attack off
+if [ "$GPT2" = 1 ] && [ "$GEMMA" = 1 ]; then
+  pc "model gpt2(Gemma 3 → GPT-2 되돌리기)" model gpt2
+  last_has "(GPT-2 124M)" && last_has "승인 모델(ext-ai) mock-llm-1,gpt2$"; step "node GPT-2, gw 승인 모델에 GPT-2 만" $?
+  pc "send OK → PASS(GPT-2 로 되돌린 뒤)" send OK
+fi
 if [ "$KEEP" = 1 ]; then
   echo "  --keep: down 을 건너뛴다(서비스를 남겨 둔다)"
 else

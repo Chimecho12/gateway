@@ -3,11 +3,11 @@
 PC 에 파이썬을 따로 깔지 않도록 서비스 이미지 컨테이너에서 돈다(저장소를 /work 에 붙임):
   docker run --rm -v <저장소>:/work -w /work n2sf-lab:local python -m lab.tools.vm_bundle <명령> ...
 
-  images  --model gpt2|mock                     역할별로 docker save 할 이미지 목록(JSON). PowerShell 이 이 목록대로 저장한다
-  build   --dist D --model gpt2|mock [--rev R]   provision → vm_state split → 묶음(D/vm-bundles/<역할>/)과 관리 PC 폴더(D/pc-state/)
+  images  --model gpt2|gemma3|mock              역할별로 docker save 할 이미지 목록(JSON). PowerShell 이 이 목록대로 저장한다
+  build   --dist D --model gpt2|gemma3|mock [--rev R]   provision → vm_state split → 묶음(D/vm-bundles/<역할>/)과 관리 PC 폴더(D/pc-state/)
   check   --dist D                              묶음 검사: sha256 목록, 역할마다 자기 열쇠만, 관리 PC 전용 열쇠 없음
-  weights --dir lab/models/hf                   GPT-2·distilgpt2 가중치 해시 대조(JSON)
-  policy  --pc-state P [--base gpt2|mock] [판 ...]  정책 묶음 서명(기본 판 + 주어진 판) → P/policy_live/policy_bundle.json
+  weights --dir lab/models/hf                   GPT-2·distilgpt2·Gemma 3 가중치 해시 대조(JSON)
+  policy  --pc-state P [--base gpt2|gemma3|mock|gpt2,gemma3] [판 ...]  정책 묶음 서명(기본 판 + 주어진 판) → P/policy_live/policy_bundle.json
                                                 --base: 운영 중 node 모델에 맞춰 기본 판을 바꾼다(n2sf.ps1 model)
   token   --pc-state P --kinds user,experimenter --ttl N   토큰 JSON({"user": ...})을 표준 출력으로(PowerShell 이 받아 화면에 찍지 않고 넘긴다)
   token-env --pc-state P --ttl N                 회귀·한 요청용 사용자·실험자 토큰 'NAME=값' 두 줄(표준 출력, 화면에 찍지 않는다)
@@ -31,7 +31,7 @@ import tarfile
 import time
 from pathlib import Path
 
-from backend.node.serving.engine import MODEL_FILES, PINS, WEIGHTS_FILE
+from backend.node.serving.engine import HF_BACKENDS, PINS, WEIGHTS_FILE
 from backend.node.weights import weights_sha256
 from lab import config
 from lab.tools import vm_state
@@ -45,6 +45,8 @@ SUMS = "SHA256SUMS"
 INSTALLER = ROOT / "deploy" / "vm" / "common" / "install-bundle.sh"
 MODELS_DIR = Path("lab/models/hf")
 SWAP_MODEL = "distilgpt2"
+WEIGHT_NAMES = ("gpt2", SWAP_MODEL, "gemma3")  # node 묶음에 넣을 수 있는 고정 리비전 가중치(해시가 맞는 것만)
+MODEL_CHOICES = ("gpt2", "gemma3", "mock")  # 설정 파일의 model 값
 PC_KEEP = ("admin", "issuer")  # 관리 PC 전용(어느 VM 에도 보내지 않음)
 PC_PUBLIC = ("egress/ohttp_key_config.json", "core/policy/policy_bundle.json")  # 정책 서명에 필요한 공개 자료
 # 코드 묶음(VM 의 ~/n2sf-lab). VM 은 이미지를 받으므로 빌드하지 않는다. compose 파일·덮어쓰기·VM 안 스크립트·붙이는 폴더가 필요하다
@@ -58,8 +60,8 @@ FRONTEND_DIST = Path("frontend/dist")  # gw 의 pathmon·control 이 /ui 로 붙
 
 
 def role_images(model: str) -> dict[str, list[str]]:
-    """역할마다 그 VM 이 쓰는 이미지만(VM 안에서는 빌드하지 않는다)."""
-    node = "n2sf-node:local" if model == "gpt2" else "n2sf-lab:local"
+    """역할마다 그 VM 이 쓰는 이미지만(VM 안에서는 빌드하지 않는다). 공개 모델(gpt2·gemma3)은 같은 노드 이미지를 쓴다."""
+    node = "n2sf-node:local" if model in HF_BACKENDS else "n2sf-lab:local"
     return {"gw": ["n2sf-lab:local"], "term": ["n2sf-terminal:local"], "relay": ["n2sf-relay-test:local"], "node": [node]}
 
 
@@ -159,27 +161,32 @@ def gzip_file(src: Path, dst: Path) -> None:
 
 
 def weights_status(models: Path) -> dict[str, dict]:
+    """고정 리비전 가중치 해시 대조(JSON). 키는 engine.PINS 의 이름, folder 는 lab/models/hf 아래 폴더 이름."""
     out = {}
-    for name in ("gpt2", SWAP_MODEL):
-        w = models / name / WEIGHTS_FILE
+    for name in WEIGHT_NAMES:
+        pin = PINS[name]
+        w = models / pin.dir_name / WEIGHTS_FILE
         if not w.is_file():
-            out[name] = {"present": False, "ok": False}
+            out[name] = {"present": False, "ok": False, "folder": pin.dir_name, "gated": pin.gated}
             continue
         sha = weights_sha256(w)
-        out[name] = {"present": True, "ok": sha == PINS[name].weights_sha256, "sha256": sha, "revision": PINS[name].revision}
+        out[name] = {"present": True, "ok": sha == pin.weights_sha256, "sha256": sha, "revision": pin.revision, "folder": pin.dir_name,
+                     "gated": pin.gated}
     return out
 
 
 def pack_models(models: Path, out: Path, names: list[str]) -> list[str]:
-    """고정 리비전 가중치(해시 확인된 것만)를 lab/models/hf/<이름>/ 아래로. 이미 압축된 파일이라 압축하지 않는다."""
+    """고정 리비전 가중치(해시 확인된 것만)를 lab/models/hf/<폴더>/ 아래로. 모델마다 정해 둔 파일(Pin.files)만 넣는다
+    (내려받기 도구의 .cache·토큰은 넣지 않는다). 이미 압축된 파일이라 압축하지 않는다."""
     norm = _normalize(0o755, 0o644, ())
     packed = []
     with tarfile.open(out, "w") as tar:
         for name in names:
-            for f in MODEL_FILES:
-                p = models / name / f
+            pin = PINS[name]
+            for f in pin.files:
+                p = models / pin.dir_name / f
                 if p.is_file():
-                    tar.add(p, arcname=f"{MODELS_DIR.as_posix()}/{name}/{f}", recursive=False, filter=norm)
+                    tar.add(p, arcname=f"{MODELS_DIR.as_posix()}/{pin.dir_name}/{f}", recursive=False, filter=norm)
             packed.append(name)
     return packed
 
@@ -205,12 +212,20 @@ def make_pc_state(master: Path, pc: Path) -> None:
     (pc / "policy_live").mkdir(parents=True, exist_ok=True)
 
 
-def set_policy_base(pc: Path, model: str) -> None:
-    """운영 중 node 모델에 맞춘 기본 판. gpt2 면 GPT-2 해시를 승인 모델에 더하고, mock 이면 원래 승인 목록(모의 모델)만.
-    뒤의 정책 서명(경로 ②·회귀·reset)이 모두 이 기본 판 위에 선다. 승인 목록에 없는 모델은 어느 쪽이든 D-DRF 다."""
-    if model not in ("gpt2", "mock"):
+def base_variants(model: str) -> list[str]:
+    """'gpt2' | 'gemma3' | 'mock' 또는 바꾸는 동안 둘 다 승인하는 'gpt2,gemma3' → 기본 판(공개 모델 판 이름들)."""
+    parts = [p.strip() for p in model.split(",") if p.strip()]
+    if not parts or any(p not in MODEL_CHOICES for p in parts):
         raise ValueError(f"모르는 모델: {model}")
-    (pc / "policy_base.json").write_text(json.dumps({"variants": ["gpt2"] if model == "gpt2" else []}), encoding="utf-8", newline="\n")
+    return [p for p in HF_BACKENDS if p in parts]
+
+
+def set_policy_base(pc: Path, model: str) -> None:
+    """운영 중 node 모델에 맞춘 기본 판. gpt2·gemma3 면 그 고정 해시를 승인 모델에 더하고, mock 이면 원래 승인 목록(모의 모델)만.
+    공개 모델끼리 바꾸는 동안은 'gpt2,gemma3'(둘 다 승인)을 거친다(n2sf.ps1 model). 뒤의 정책 서명(경로 ②·회귀·reset)이 모두
+    이 기본 판 위에 선다. 승인 목록에 없는 모델은 어느 쪽이든 D-DRF 다."""
+    variants = base_variants(model)
+    (pc / "policy_base.json").write_text(json.dumps({"variants": variants}), encoding="utf-8", newline="\n")
 
 
 def sign_policy(pc: Path, variants: list[str]) -> dict:
@@ -244,11 +259,12 @@ def build(dist: Path, model: str, rev: str = "", force: bool = False) -> int:
     make_pc_state(work / "master", pc)
     models = ROOT / MODELS_DIR
     ws = weights_status(models)
-    use_gpt2 = model == "gpt2" and ws["gpt2"]["ok"]
+    hf = model in HF_BACKENDS
+    use_hf = hf and ws[model]["ok"]
     set_policy_base(pc, model)
     policy_version = ""
-    if model == "gpt2":
-        # GPT-2 해시를 승인 모델에 더한 판을 기동 때부터 gw 의 운영 중 정책으로 둔다(가중치가 없어 모의 모델로 물러나도 모의 모델은 원래 승인돼 있다)
+    if hf:
+        # 그 모델 해시를 승인 모델에 더한 판을 기동 때부터 gw 의 운영 중 정책으로 둔다(가중치가 없어 모의 모델로 물러나도 모의 모델은 원래 승인돼 있다)
         bundle = sign_policy(pc, [])
         policy_version = bundle["policy_version"]
         shutil.copy2(pc / "policy_live" / "policy_bundle.json", work / "vms" / "gw" / "policy_live" / "policy_bundle.json")
@@ -261,11 +277,13 @@ def build(dist: Path, model: str, rev: str = "", force: bool = False) -> int:
         names = pack_state(work / "vms" / role, out / "state.tar.gz")
         gzip_file(images_dir / f"{role}.tar", out / "images.tar.gz")
         model_info = None
-        if role == "node" and model == "gpt2":
-            have = [n for n in ("gpt2", SWAP_MODEL) if ws[n]["ok"]]
+        if role == "node" and hf:
+            # 해시가 맞는 공개 모델 가중치를 모두 넣는다: 열쇠를 바꾸지 않는 model gpt2|gemma3|mock 바꾸기가 묶음을 다시 만들지 않게.
+            # Gemma 3 는 토큰이 있는 PC 에서 받은 경우에만 있다(없어도 다른 모델 묶음은 만든다)
+            have = [n for n in WEIGHT_NAMES if ws[n]["ok"]]
             if have:
                 pack_models(models, out / "models.tar", have)
-            model_info = {"backend": "gpt2" if use_gpt2 else "mock(가중치 없음)", "weights": have}
+            model_info = {"backend": model if use_hf else "mock(가중치 없음)", "weights": have}
         shutil.copy2(INSTALLER, out / INSTALLER.name)
         own = secrets_in(names)[role]
         manifest = {"format": FORMAT, "role": role, "created": created, "source_rev": rev, "model": model, "model_info": model_info,
@@ -277,8 +295,8 @@ def build(dist: Path, model: str, rev: str = "", force: bool = False) -> int:
         print(f"{role}: 코드 {n_code}개, 상태 {len(names)}개(자기 비밀 {len(own)}개), 이미지 {', '.join(manifest['images'])}"
               f"{', 가중치 ' + ','.join(model_info['weights']) if model_info and model_info['weights'] else ''}, {size / 1e6:.0f}MB"
               f", {time.monotonic() - t_role:.0f}초")
-    if model == "gpt2" and not use_gpt2:
-        print("경고: GPT-2 가중치가 없거나 해시가 달라 node 는 모의 모델로 물러난다(status 에 표시)")
+    if hf and not use_hf:
+        print(f"경고: {PINS[model].display} 가중치가 없거나 해시가 달라 node 는 모의 모델로 물러난다(status 에 표시)")
     shutil.rmtree(work)
     rc = check(dist, hashes=False)  # 방금 쓴 sha256 목록을 다시 읽지 않는다(VM 의 install-bundle.sh 가 받은 뒤 확인한다)
     print(f"묶음 완료: {bundles} (관리 PC 전용 열쇠는 {pc} 에만, {time.monotonic() - t0:.0f}초)")
@@ -362,10 +380,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("images")
-    s.add_argument("--model", default="gpt2", choices=["gpt2", "mock"])
+    s.add_argument("--model", default="gpt2", choices=list(MODEL_CHOICES))
     s = sub.add_parser("build")
     s.add_argument("--dist", required=True, type=Path)
-    s.add_argument("--model", default="gpt2", choices=["gpt2", "mock"])
+    s.add_argument("--model", default="gpt2", choices=list(MODEL_CHOICES))
     s.add_argument("--rev", default="")
     s.add_argument("--force", action="store_true")
     s = sub.add_parser("check")
@@ -374,7 +392,7 @@ def main() -> None:
     s.add_argument("--dir", default=str(MODELS_DIR), type=Path)
     s = sub.add_parser("policy")
     s.add_argument("--pc-state", required=True, type=Path)
-    s.add_argument("--base", choices=["gpt2", "mock"], help="기본 판을 이 모델에 맞춰 바꾼 뒤 서명(n2sf.ps1 model)")
+    s.add_argument("--base", help="기본 판을 이 모델에 맞춰 바꾼 뒤 서명(n2sf.ps1 model): gpt2 | gemma3 | mock | gpt2,gemma3(바꾸는 동안)")
     s.add_argument("variants", nargs="*")
     s = sub.add_parser("token")
     s.add_argument("--pc-state", required=True, type=Path)
@@ -398,7 +416,10 @@ def main() -> None:
         print(json.dumps(weights_status(a.dir)))
     elif a.cmd == "policy":
         if a.base:
-            set_policy_base(a.pc_state, a.base)
+            try:
+                set_policy_base(a.pc_state, a.base)
+            except ValueError as exc:
+                sys.exit(f"{exc} (gpt2 | gemma3 | mock | gpt2,gemma3)")
         b = sign_policy(a.pc_state, list(a.variants))
         models = ",".join(m["model_id"] for d in b.get("destinations", []) if d.get("dest_id") == "ext-ai" for m in d.get("approved_models", []))
         print(f"서명: {b['policy_version']} 발행 번호 {b['issue']} (transport.mode={b['transport']['mode']}, "

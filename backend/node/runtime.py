@@ -60,6 +60,12 @@ def tamper(body: dict) -> dict:
     return out
 
 
+def requested_tokens(body: dict) -> int | None:
+    """본문의 출력 상한. 정수가 아니면 없는 것으로 본다(엔진이 32~64 로 맞춘다)."""
+    n = body.get("max_tokens")
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
 def chat_response(text: str, model_id: str) -> dict:
     return {"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}], "model": model_id}
 
@@ -94,9 +100,10 @@ class NodeRuntime:
         return {"mode": self.mode, "modes": MODES, "accept_uncertified": self.accept_uncertified, "has_last_exchange": self.last is not None}
 
     def _infer(self, body: dict) -> tuple[str, str]:
-        """(응답 글, model_hash). 모델 바꿔치기면 다른 가중치로 처리하고 그 해시를 낸다."""
+        """(응답 글, model_hash). 모델 바꿔치기면 다른 가중치로 처리하고 그 해시를 낸다.
+        본문이 출력 상한(max_tokens, 게이트웨이가 범위를 본 값)을 주면 그 안에서 쓴다. 없으면 모델마다 기본(GPT-2 48, Gemma 3 64)."""
         engine = self._swap_engine() if self.mode == "model_swap" else self.engine
-        return engine.generate(body["messages"]), engine.model_hash
+        return engine.generate(body["messages"], requested_tokens(body)), engine.model_hash
 
     def handle(self, cert: object, salt: object, body: object) -> tuple[int, dict]:
         mode = self.mode

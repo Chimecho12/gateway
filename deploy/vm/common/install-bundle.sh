@@ -122,7 +122,15 @@ compose="docker-compose.yml:deploy/vm/$ROLE/compose.override.yml"
         echo "N2SF_UI_GID=$(id -g)"
       fi ;;
     node)
-      if [ "$(manifest model)" = gpt2 ] && docker image inspect n2sf-node:local >/dev/null 2>&1; then compose="$compose:deploy/compose.gpt2.yml"; fi ;;
+      # 공개 모델 묶음(gpt2·gemma3)은 같은 노드 이미지와 가중치 폴더를 쓴다. gemma3 는 그 위에 모델만 바꾸는 덮어쓰기를 붙인다
+      # (n2sf-vm.sh model gpt2|gemma3|mock 이 맨 끝의 덮어쓰기만 바꾼다)
+      case "$(manifest model)" in
+        gpt2|gemma3)
+          if docker image inspect n2sf-node:local >/dev/null 2>&1; then
+            compose="$compose:deploy/compose.gpt2.yml"
+            [ "$(manifest model)" = gemma3 ] && compose="$compose:deploy/compose.gemma3.yml"
+          fi ;;
+      esac ;;
   esac
   for f in "${EXTRA[@]}"; do compose="$compose:$f"; done
   echo "COMPOSE_FILE=$compose"

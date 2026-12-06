@@ -11,7 +11,8 @@
 #   policy-put [파일]                      gw: 서명된 정책 묶음(파일 또는 표준 입력)을 운영 중 정책 폴더에 원자적으로 바꿔 넣음
 #   token-put                             term: 표준 입력의 단말 토큰 JSON 을 단말 화면 토큰 파일(0640)로
 #   ui-check                              term: 단말 화면 소켓이 있고 SSH 사용자가 열 수 있는지
-#   model <status|gpt2|mock> [--check]    node: 열쇠·이미지는 그대로 두고 모델만 바꿔 node 를 다시 띄움(.env 에 compose.mock.yml 붙이기·떼기)
+#   model <status|gpt2|gemma3|mock> [--check]   node: 열쇠·이미지는 그대로 두고 모델만 바꿔 node 를 다시 띄움
+#                                         (.env 맨 끝에 compose.mock.yml 또는 compose.gemma3.yml 붙이기·떼기. gemma3 는 메모리 3072MB 확인)
 # 토큰·열쇠 값은 명령줄·출력에 쓰지 않는다(docker exec -e 는 이름만 넘겨 이 셸의 환경에서 읽게 한다).
 set -uo pipefail
 export LC_ALL=C.UTF-8
@@ -37,18 +38,33 @@ read_tokens() {
 }
 env_args() { local n a=""; for n in $TOKEN_NAMES; do [ -n "${!n:-}" ] && a="$a -e $n"; done; echo "$a"; }
 MOCK_FILE=deploy/vm/node/compose.mock.yml
+GEMMA_FILE=deploy/compose.gemma3.yml
+GEMMA_DIR=lab/models/hf/gemma-3-270m-it
+GEMMA_MIN_MB="${N2SF_GEMMA3_MIN_MB:-2800}"  # node VM 3072MB 의 커널 기준 총량(약 2.9GB)보다 조금 낮게
 compose_files() { sed -n 's/^COMPOSE_FILE=//p' .env | tail -1; }
+# 이 VM(또는 모의 호스트 컨테이너)이 쓸 수 있는 메모리(MB): /proc/meminfo 와 cgroup 상한 가운데 작은 값.
+# N2SF_NODE_MEM_MB 를 주면 그 값(시험용)
+node_mem_mb() {
+  local total lim
+  if [ -n "${N2SF_NODE_MEM_MB:-}" ]; then echo "$N2SF_NODE_MEM_MB"; return; fi
+  total=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)
+  lim=$(cat /sys/fs/cgroup/memory.max 2>/dev/null)
+  case "$lim" in ''|max|*[!0-9]*) ;; *) lim=$((lim / 1048576)); { [ -z "$total" ] || [ "$lim" -lt "$total" ]; } && total=$lim ;; esac
+  echo "${total:-0}"
+}
 # node 가 지금 쓰는 모델(노드 /healthz 의 model_id 와 해시 앞 12자)과 .env 로 본 사연
 model_line() {
   local id m
   id=$($DC ps -q node 2>/dev/null | head -1)
   [ -n "$id" ] || { echo "  모델: node 컨테이너가 없다(PC 에서 up)"; return 1; }
-  m=$(docker exec "$id" python3 -c "import json,urllib.request as u; d=json.load(u.urlopen('http://127.0.0.1:8083/healthz', timeout=60)); print(d.get('model_id','?'), d.get('model_hash','')[:12])" 2>/dev/null)
+  m=$(docker exec "$id" python3 -c "import json,urllib.request as u; d=json.load(u.urlopen('http://127.0.0.1:8083/healthz', timeout=120)); print(d.get('model_id','?'), d.get('model_hash','')[:12])" 2>/dev/null)
   case "$m" in
-    gpt2*) echo "  모델: $m (GPT-2)" ;;
+    gpt2*) echo "  모델: $m (GPT-2 124M)" ;;
+    gemma-3-270m-it*) echo "  모델: $m (Gemma 3 270M-it)" ;;
     "") echo "  모델: 확인 못 함"; return 1 ;;
     *) case ":$(compose_files):" in
-         *":$MOCK_FILE:"*) echo "  모델: $m (모의 모델로 바꿔 둠. GPT-2 로 되돌리기: model gpt2)" ;;
+         *":$MOCK_FILE:"*) echo "  모델: $m (모의 모델로 바꿔 둠. 되돌리기: model gpt2 또는 model gemma3)" ;;
+         *":$GEMMA_FILE:"*) echo "  모델: $m (주의: Gemma 3 가중치가 없거나 읽지 못해 모의 모델로 물러났다)" ;;
          *":deploy/compose.gpt2.yml:"*) echo "  모델: $m (주의: GPT-2 가중치가 없어 모의 모델로 물러났다)" ;;
          *) echo "  모델: $m (모의 모델)" ;;
        esac ;;
@@ -157,27 +173,38 @@ for k, t in d.items():
 PY
     echo "토큰 파일: run/ui/token.json (권한 $(stat -c '%a' run/ui/token.json), 그룹 $(stat -c '%G' run/ui/token.json))" ;;
   model)
-    # 열쇠·이미지·가중치는 그대로 두고 .env 의 COMPOSE_FILE 에 compose.mock.yml 을 붙이거나 떼어 node 만 다시 띄운다.
-    # 정책(승인 모델)은 PC 가 서명해 gw 에 넣는다(n2sf.ps1 model). 이 VM 에서는 정책을 바꾸지 않는다
+    # 열쇠·이미지·가중치는 그대로 두고 .env 의 COMPOSE_FILE 맨 끝 덮어쓰기(compose.mock.yml 또는 compose.gemma3.yml)만 바꿔
+    # node 만 다시 띄운다. 정책(승인 모델)은 PC 가 서명해 gw 에 넣는다(n2sf.ps1 model). 이 VM 에서는 정책을 바꾸지 않는다
     [ "$(role)" = node ] || { echo "모델은 node 에서만 바꾼다" >&2; exit 2; }
     want="${1:-status}"
     case "$want" in
       status) model_line; exit $? ;;
-      gpt2|mock) ;;
-      *) echo "사용: model <status|gpt2|mock> [--check]" >&2; exit 2 ;;
+      gpt2|gemma3|mock) ;;
+      *) echo "사용: model <status|gpt2|gemma3|mock> [--check]" >&2; exit 2 ;;
     esac
     cur=$(compose_files)
     case ":$cur:" in
       *":deploy/compose.gpt2.yml:"*) ;;
-      *) echo "이 node 는 GPT-2 묶음이 아니다(설정 model 을 gpt2 로 둔 build 의 묶음에서만 바꾼다)" >&2; exit 3 ;;
+      *) echo "이 node 는 GPT-2·Gemma 3 묶음이 아니다(설정 model 을 gpt2 또는 gemma3 로 둔 build 의 묶음에서만 바꾼다)" >&2; exit 3 ;;
     esac
     [ -f "$MOCK_FILE" ] || { echo "$MOCK_FILE 이 없다(이 판의 묶음으로 push 를 다시 한다)" >&2; exit 3; }
     if [ "$want" = gpt2 ] && [ ! -f lab/models/hf/gpt2/model.safetensors ]; then
       echo "GPT-2 가중치가 없다(lab/models/hf/gpt2). build 가 가중치를 받지 못한 묶음이다" >&2; exit 3
     fi
+    if [ "$want" = gemma3 ]; then
+      [ -f "$GEMMA_FILE" ] || { echo "$GEMMA_FILE 이 없다(이 판의 묶음으로 push 를 다시 한다)" >&2; exit 3; }
+      if [ ! -f "$GEMMA_DIR/model.safetensors" ]; then
+        echo "Gemma 3 가중치가 없다($GEMMA_DIR). Hugging Face 토큰이 있는 PC 에서 build 를 해야 node 묶음에 들어간다(deploy/README.md 'GPT-2 → Gemma 3 전환')" >&2; exit 3
+      fi
+      mem=$(node_mem_mb)
+      if [ "$mem" -lt "$GEMMA_MIN_MB" ]; then
+        echo "node 메모리 ${mem}MB: Gemma 3 는 3072MB 가 필요하다(PC 설정의 model 을 gemma3 로 두고 vm-prepare 로 node 메모리를 늘린다)" >&2; exit 3
+      fi
+    fi
     if [ "${2:-}" = --check ]; then echo "node 모델을 $want 로 바꿀 수 있다"; exit 0; fi
-    new=$(printf '%s\n' "$cur" | tr ':' '\n' | grep -vxF "$MOCK_FILE" | paste -sd: -)
+    new=$(printf '%s\n' "$cur" | tr ':' '\n' | grep -vxF -e "$MOCK_FILE" -e "$GEMMA_FILE" | paste -sd: -)
     [ "$want" = mock ] && new="$new:$MOCK_FILE"
+    [ "$want" = gemma3 ] && new="$new:$GEMMA_FILE"
     if [ "$new" != "$cur" ]; then
       cp -p .env .env.before-model
       sed "s|^COMPOSE_FILE=.*|COMPOSE_FILE=$new|" .env.before-model > .env.tmp && mv -f .env.tmp .env

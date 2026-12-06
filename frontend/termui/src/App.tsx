@@ -6,6 +6,7 @@ import { ErrorBanner, ExperimentBanner } from "../../shared/components/Banner";
 import { CodeBadge } from "../../shared/components/CodeBadge";
 import { GradeMark } from "../../shared/components/GradeMark";
 import { toneOfAction } from "../../shared/codes";
+import { modelLabel } from "../../shared/models";
 import { type Answer, type Declare, type Question, type StageResult, type TermInfo, TermError, ask, getInfo } from "./api";
 import { EXAMPLES, type Example } from "./examples";
 
@@ -128,7 +129,10 @@ function ResultCard({ a }: { a: Answer }) {
       ) : null}
       {a.action === "PASS" && a.answer !== null ? (
         <div className="tu-answer-wrap">
-          <h3>모델 응답{a.model_id ? ` · ${a.model_id}` : ""}</h3>
+          <h3 data-testid="answer-model">
+            모델 응답{a.model_id ? ` · ${modelLabel(a.model_id)}` : ""}
+            {a.model_id && !modelLabel(a.model_id).includes(a.model_id) ? <span className="muted small mono"> ({a.model_id})</span> : null}
+          </h3>
           <pre className="tu-answer" data-testid="answer">
             {a.answer}
           </pre>
