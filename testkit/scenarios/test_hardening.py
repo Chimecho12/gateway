@@ -216,7 +216,8 @@ SERVICE_POSTS = {
 def test_ht02b_every_service_entry_uses_the_shared_body_limit(module):
     app = importlib.import_module(module).app
     assert any(m.cls is BodyLimit for m in app.user_middleware), module
-    status, pulled, _ = asyncio.run(_asgi(app, "POST", SERVICE_POSTS[module], [(b"content-length", str(MAX_BODY_BYTES + 1).encode())], [b"{}"]))
+    headers = [(b"host", b"127.0.0.1"), (b"content-length", str(MAX_BODY_BYTES + 1).encode())]
+    status, pulled, _ = asyncio.run(_asgi(app, "POST", SERVICE_POSTS[module], headers, [b"{}"]))
     assert status == 413 and pulled == 0
 
 
@@ -238,7 +239,7 @@ def _app_of(module: str):
 def test_ht03_auto_docs_are_disabled_everywhere(module):
     app = _app_of(module)
     assert app.docs_url is None and app.redoc_url is None and app.openapi_url is None
-    client = TestClient(app)  # 수명 주기(상태 적재)를 돌리지 않는다
+    client = TestClient(app, base_url="http://127.0.0.1")  # 수명 주기(상태 적재)를 돌리지 않는다
     for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 404, (module, path)
 

@@ -7,7 +7,7 @@ import type { Answer, TermInfo } from "../termui/src/api";
 import { EXAMPLES } from "../termui/src/examples";
 
 const INFO: TermInfo = {
-  terminal: "TERM…001",
+  terminal: "TERM…",
   token: { state: "ok", expires_at: 4102444800 },
   experimenter: false,
   destinations: [

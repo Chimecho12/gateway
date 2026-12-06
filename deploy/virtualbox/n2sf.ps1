@@ -10,7 +10,8 @@ Windows PowerShell 5.1 에서 돈다(PowerShell 7 전용 문법을 쓰지 않는
   doctor            준비물 점검(무엇이 빠졌는지 알려 줌)
   vm-prepare        실제 VM 만: node 메모리(설정 model 이 gpt2 면 2048MB, gemma3 면 3072MB), gw 관리망(host-only) 어댑터, 다섯 VM 켜기(headless)
   build [-Force]    이미지·가중치·VM 별 묶음(dist\vm-bundles\<역할>\)과 관리 PC 폴더(dist\pc-state\)
-  push [VM ...]     묶음을 VM 으로 복사하고 VM 안에서 설치(옛 폴더는 날짜 붙여 보관)
+  push [VM ...]     묶음을 VM 으로 복사하고 VM 안에서 설치(옛 실습 보존, 이전 배포 한 세대 보관)
+  backups           다섯 VM 의 배포 보관 폴더 크기 확인
   up | down         켜기(gw → relay → node → term1 → term2) | 끄기(반대 순서)
   status            VM 별 컨테이너 상태·건강, 모델, 운영 중 정책
   logs <VM> [서비스] [-Tail N]
@@ -25,7 +26,7 @@ Windows PowerShell 5.1 에서 돈다(PowerShell 7 전용 문법을 쓰지 않는
   wait <suspended|active> [목적지]   목적지 상태가 바뀔 때까지 기다림(최대 60초)
   resume [목적지]   자동 정지된 목적지를 관리자 A 요청 → 관리자 B 승인으로 재개(화면이 기본, 이것은 예비)
   reset             공격 끄기, 경로 ② 끄기, 정지 상태면 안내
-  model <status|test|gpt2|gemma3|mock>   node 모델 보기, 정상 요청 3건 시간 재기, 열쇠를 바꾸지 않고 GPT-2 ↔ Gemma 3 ↔ 모의 모델 바꾸기
+  model <status|test|gpt2|gemma3|mock>   node 모델 보기, 문서 유무별 시간 재기, 열쇠를 바꾸지 않고 GPT-2 ↔ Gemma 3 ↔ 모의 모델 바꾸기
   clip <A|B|clear>  token 이 만든 관리자 A·B 토큰 파일을 클립보드에 하나씩(값은 찍지 않음), clear 는 비우기
   hf-token <status|save|check>   Gemma 3 를 받을 Hugging Face Read 토큰: 있는지, 클립보드에서 저장, 받을 수 있는지(HTTP 상태만)
   open <term|live|risk|admin> [-NoBrowser]   시연 화면을 브라우저 새 탭으로(단말, 관제 실시간, 관제 위험·통제, 관리 대시보드)
@@ -48,6 +49,7 @@ $ErrorActionPreference = "Continue"
 Set-StrictMode -Version 1
 if ($env:N2SF_NO_BROWSER -eq "1") { $NoBrowser = [switch]$true }  # 자동 점검(가이드 따라 하기 기록)에서 브라우저를 띄우지 않는다
 $Utf8 = New-Object System.Text.UTF8Encoding $false
+try { [Console]::InputEncoding = $Utf8 } catch { }
 try { [Console]::OutputEncoding = $Utf8 } catch { }
 $OutputEncoding = $Utf8
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..\..")).Path
@@ -114,7 +116,7 @@ if ($Command -ne "help") {
   $Kind = Get-Opt $Cfg "kind" "virtualbox"
   $SshHost = Get-Opt $Cfg "ssh_host" "127.0.0.1"
   $User = Get-Opt $Cfg "ssh_user" "n2sflab"
-  $Key = Resolve-Local (Get-Opt $Cfg "ssh_key" "%USERPROFILE%\.ssh\id_ed25519")
+  $Key = Resolve-Local (Get-Opt $Cfg "ssh_key" "%USERPROFILE%\.ssh\id_ed25519_n2sf")
   $KnownHosts = Resolve-Local (Get-Opt $Cfg "known_hosts" "%USERPROFILE%\.ssh\known_hosts")
   $ControlUrl = (Get-Opt $Cfg "control_url" "http://192.168.60.10:8087").TrimEnd("/")
   $UiPort = [int](Get-Opt $Cfg "ui_port" 8090)
@@ -152,14 +154,20 @@ function Ssh-Opts([string]$vm, [switch]$Batch) {
   if ($Batch -or -not $Interactive) { $a += @("-o", "BatchMode=yes") }
   return $a
 }
+function Assert-RemoteCommand([string]$remote) {
+  # PowerShell 5.1 의 네이티브 인자 변환에서 큰따옴표가 손실될 수 있다.
+  if ($remote.Contains([char]34)) { throw "SSH 원격 명령에 큰따옴표를 쓸 수 없다" }
+}
 function Invoke-Vm([string]$vm, [string]$remote, $InputLines = $null, [switch]$Quiet) {
   # VM 에서 명령을 돌리고 출력을 들여 써서 보인다. 반환값: 종료 코드
+  Assert-RemoteCommand $remote
   $a = (Ssh-Opts $vm) + @("$User@$SshHost", $remote)
   if ($null -ne $InputLines) { $InputLines | & $Ssh @a 2>&1 | ForEach-Object { if (-not $Quiet) { Write-Host "  $_" } } }
   else { & $Ssh @a 2>&1 | ForEach-Object { if (-not $Quiet) { Write-Host "  $_" } } }
   return $LASTEXITCODE
 }
 function Get-VmOutput([string]$vm, [string]$remote, $InputLines = $null) {
+  Assert-RemoteCommand $remote
   $a = (Ssh-Opts $vm) + @("$User@$SshHost", $remote)
   if ($null -ne $InputLines) { $out = $InputLines | & $Ssh @a 2>&1 } else { $out = & $Ssh @a 2>&1 }
   $script:LastRc = $LASTEXITCODE
@@ -220,8 +228,12 @@ function Get-Tokens([string]$kinds, [int]$ttl) {
   return ($out[-1] | ConvertFrom-Json)
 }
 function Restrict-File([string]$path) {
-  # 관리자 토큰 파일: 현재 사용자만(상속 끊기)
-  & icacls $path /inheritance:r /grant:r "${env:USERNAME}:F" 2>&1 | Out-Null
+  $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+  $acl = New-Object System.Security.AccessControl.FileSecurity
+  $acl.SetAccessRuleProtection($true, $false)
+  $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl", "Allow")
+  $acl.SetAccessRule($rule)
+  Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
 }
 
 # ---------------------------------------------------------------- HTTP(관리망 control, 단말 화면)
@@ -322,7 +334,7 @@ function Cmd-Doctor {
     if ($LASTEXITCODE -eq 0) { Ok "Docker Desktop: 엔진 $v" } else { Bad "Docker Desktop 이 켜져 있지 않다(켜고 1분 뒤 다시)" }
   } else { Bad "docker 명령이 없다(Docker Desktop 설치)" }
   Ok "설정 파일: $Config (종류 $Kind)"
-  if (Test-Path -LiteralPath $Key) { Ok "SSH 열쇠: $Key" } else { Bad "SSH 열쇠가 없다: $Key (ssh-keygen -t ed25519 로 만들고 공개키를 다섯 VM 의 ~/.ssh/authorized_keys 에 넣는다)" }
+  if (Test-Path -LiteralPath $Key) { Ok "SSH 열쇠: $Key" } else { Bad "SSH 열쇠가 없다: $Key (시연 전용 SSH 열쇠를 만든 뒤 ssh-agent 에 올리고 공개키를 다섯 VM 에 등록한다)" }
   $drive = [IO.Path]::GetPathRoot($Dist)
   try {
     $free = [math]::Floor((New-Object System.IO.DriveInfo($drive)).AvailableFreeSpace / 1GB)
@@ -354,6 +366,10 @@ function Cmd-Doctor {
         $name = $Cfg.vms.$vm.vbox
         if ($all -notmatch ('"' + [regex]::Escape($name) + '"')) { Bad "VM 이 없다: $name"; continue }
         if ($run -match ('"' + [regex]::Escape($name) + '"')) { Ok "VM 켜짐: $name" } else { Bad "VM 이 꺼져 있다: $name (vm-prepare 또는 VirtualBox 에서 켠다)" }
+        $snapshots = & $vbm snapshot $name list --machinereadable 2>$null | Out-String
+        if ($LASTEXITCODE -ne 0) { Warn "${name}: 스냅샷 목록 확인 실패. push 전에 가이드 2-15 에서 확인한다" }
+        elseif ($snapshots -notmatch '(?m)^SnapshotUUID(?:-\d+)*=') { Warn "${name}: 스냅샷이 없다. push 전에 가이드 2-16 에 따라 만든다" }
+        else { Ok "${name}: 스냅샷 있음" }
       }
       $need = Node-MemoryNeed
       $info = & $vbm showvminfo $Cfg.vms.node.vbox --machinereadable 2>$null | Out-String
@@ -595,6 +611,16 @@ function Cmd-Push {
   return 0
 }
 
+function Cmd-Backups {
+  $remote = 'find -P ~ -maxdepth 1 -type d \( -name ''n2sf-lab.old-*'' -o -name ''n2sf-lab.previous'' -o -name ''n2sf-lab.replacing'' -o -name ''n2sf-lab.failed-*'' \) -exec sudo du -shl -- {} +'
+  $failed = 0
+  foreach ($vm in $VmOrder) {
+    Step "$vm 보관 폴더 크기(폴더가 없으면 출력 없음)"
+    if ((Invoke-VmTty $vm $remote) -ne 0) { $failed = 1 }
+  }
+  return $failed
+}
+
 function Cmd-Up {
   $fail = 0
   foreach ($vm in $VmOrder) {
@@ -733,7 +759,12 @@ function Cmd-Token {
   $rc = Invoke-Tool @("lab.tools.vm_bundle", "admin-tokens", "--pc-state", (To-Posix $PcState), "--ttl", "$ttl")
   if ($rc -ne 0) { Die "관리자 토큰 발급 실패" 3 }
   $fa = Join-Path $PcState "tokens\admin-a.txt"; $fb = Join-Path $PcState "tokens\admin-b.txt"
-  Restrict-File $fa; Restrict-File $fb
+  try { Restrict-File $fa; Restrict-File $fb }
+  catch {
+    Remove-Item -LiteralPath $fa, $fb -Force -ErrorAction SilentlyContinue
+    Bad "관리자 토큰 파일 권한을 제한하지 못했다"
+    return 1
+  }
   Say "  파일: $fa , $fb (현재 사용자만 읽기. 값은 화면에 찍지 않는다)"
   if ($Clip) {
     if (-not $Interactive) { Warn "-Clip 은 대화형 창에서만 쓴다(건너뜀)"; return 0 }
@@ -930,9 +961,14 @@ function Cmd-Reset {
 }
 
 function Show-ModelState {
-  Invoke-Vm "node" "$VmSh model status" | Out-Null
+  $node = @(Get-VmOutput "node" "$VmSh model status")
+  $node | ForEach-Object { Say "  $_" }
   $line = @(Get-VmOutput "gw" "$VmSh status") | Where-Object { $_ -match '운영 중 정책' } | Select-Object -First 1
   if ($line) { Say "  gw $($line.Trim())" } else { Warn "gw 의 운영 중 정책을 읽지 못했다" }
+  foreach ($value in $node) {
+    if ($value -match '^\s*모델: (\S+) [0-9a-f]{12} ') { return $Matches[1] }
+  }
+  return ""
 }
 
 function Cmd-HfToken {
@@ -942,6 +978,7 @@ function Cmd-HfToken {
   $file = Join-Path $env:USERPROFILE ".cache\huggingface\token"
   $shown = "%USERPROFILE%\.cache\huggingface\token"
   $page = "huggingface.co/google/gemma-3-270m-it"
+  Say "토큰과 Gemma 3 가중치 묶음은 팀 밖으로 넘기지 않는다."
   if ($what -eq "status") {
     $tk = Find-HfToken
     if ($tk -eq "env") { Ok "Hugging Face 토큰: 있음(환경 변수 HF_TOKEN. 값은 읽지 않는다)"; return 0 }
@@ -958,9 +995,19 @@ function Cmd-HfToken {
     if (-not $looks) { $t = $null }
     if (-not $looks) { Bad "클립보드에 hf_ 로 시작하는 토큰이 없다. 토큰 화면에서 Copy 를 다시 누른 뒤 hf-token save"; return 1 }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
-    [System.IO.File]::WriteAllText($file, $t)  # BOM 없는 UTF-8. 사용자 폴더 안이라 다른 일반 사용자는 읽지 못한다
-    $t = $null
-    [System.Windows.Forms.Clipboard]::Clear()
+    try {
+      if (-not (Test-Path -LiteralPath $file)) {
+        [System.IO.File]::Open($file, [System.IO.FileMode]::CreateNew).Dispose()
+      }
+      Restrict-File $file
+      [System.IO.File]::WriteAllText($file, $t)
+    } catch {
+      Bad "토큰 파일의 권한을 제한하거나 저장하지 못했다"
+      return 1
+    } finally {
+      $t = $null
+      [System.Windows.Forms.Clipboard]::Clear()
+    }
     Ok "토큰을 $shown 에 저장했다(값은 찍지 않는다). 클립보드를 비웠다. 다음: hf-token check"
     return 0
   }
@@ -995,31 +1042,38 @@ function Cmd-Model {
   # 판정 의미는 같다. 승인 목록에 없는 모델(R01 바꿔치기)은 어느 쪽이든 D-DRF 다
   $what = "status"; if ($Rest.Count -gt 0) { $what = $Rest[0].ToLower() }
   if (@("status", "test", "gpt2", "gemma3", "mock") -notcontains $what) { Die "사용: model <status|test|gpt2|gemma3|mock>" 2 }
-  if ($what -eq "status") { Show-ModelState; return 0 }
+  if ($what -eq "status") { Show-ModelState | Out-Null; return 0 }
   if ($what -eq "test") {
-    # 단말 → 게이트웨이 → 릴레이 → 노드 → 반입 검증까지 정상 요청 3건(send OK 와 같은 길). PC 에서 잰 시간이라 SSH·컨테이너 실행 1~2초가 더해진다
+    # 문서 유무별 단말 요청의 왕복 시간을 PC 에서 잰다. SSH·컨테이너 실행 시간도 포함한다.
     Need-Docker; Need-PcState
-    Show-ModelState
+    $modelId = Show-ModelState
+    $limits = @{ "mock-llm-1" = 10; "gpt2" = 15; "gemma-3-270m-it" = 18 }
+    if (-not $limits.ContainsKey($modelId)) { Bad "현재 모델을 확인하지 못했다. model status 로 확인한다"; return 1 }
+    $limit = $limits[$modelId]
     $tok = @(Get-ToolOutput @("lab.tools.vm_bundle", "token-env", "--pc-state", (To-Posix $PcState), "--ttl", "600"))
     if ($script:LastRc -ne 0 -or $tok.Count -lt 2) { Die "토큰 발급 실패" 3 }
     $times = @(); $bad = 0
+    $requests = [ordered]@{ "short" = "문서 없는 짧은 질문"; "doc" = "문서 첨부 요청" }
     for ($i = 1; $i -le 3; $i++) {
-      $t0 = Get-Date
-      $out = @(Get-VmOutput "term1" "$VmSh attack-send OK" $tok)
-      $rc = $script:LastRc
-      $sec = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
-      $times += $sec
-      $res = ($out | Where-Object { $_ -match '^OK\s' } | Select-Object -First 1)
-      if ($rc -eq 0) { Say "  정상 요청 ${i}: PASS  ${sec}초" } else { $bad++; Say "  정상 요청 ${i}: 기대와 다름  ${sec}초  $res" }
+      foreach ($kind in $requests.Keys) {
+        $timer = [System.Diagnostics.Stopwatch]::StartNew()
+        $null = Get-VmOutput "term1" "$VmSh model-test $kind" $tok
+        $sec = [math]::Round($timer.Elapsed.TotalSeconds, 1)
+        $times += $sec
+        $label = $requests[$kind]
+        if ($script:LastRc -eq 0) { Say "  $label ${i}: PASS  ${sec}초" }
+        else { $bad++; Say "  $label ${i}: 기대와 다름  ${sec}초" }
+      }
     }
     $tok = $null
     $max = ($times | Measure-Object -Maximum).Maximum
-    Say "가장 느린 응답: ${max}초 (단말 시간 제한 20초. 기준: 10초 미만이면 그대로 시연)"
+    Say "가장 느린 응답: ${max}초 (단말 시간 제한 20초, $modelId 시연 기준 ${limit}초 미만)"
     if ($bad -gt 0) { Bad "정상 요청 $bad 건이 PASS 가 아니었다(시간 초과일 수 있다). model mock 으로 바꾸고 다시 model test"; return 1 }
-    if ($max -ge 10) { Warn "10초 이상 걸렸다. 발표 중 시간 초과 위험: model mock 으로 바꾼다(되돌리기 model gpt2 또는 model gemma3)"; return 1 }
-    Ok "10초 미만: 지금 모델로 시연해도 된다"
+    if ($max -ge $limit) { Warn "시연 기준 ${limit}초 이상 걸렸다. model mock 으로 바꾸고 다시 model test"; return 1 }
+    Ok "${limit}초 미만: 지금 모델로 시연해도 된다"
     return 0
   }
+  if ($what -eq "gemma3") { Say "Gemma 3 가중치 묶음은 팀 밖으로 넘기지 않는다." }
   Need-Docker; Need-PcState
   $rc = Invoke-Vm "node" "$VmSh model $what --check"
   if ($rc -ne 0) { Die "node 모델을 $what 로 바꿀 수 없다(위 안내)" 3 }
@@ -1029,19 +1083,23 @@ function Cmd-Model {
     $rc = Send-Policy @() "gpt2,gemma3"; if ($rc -ne 0) { Die "정책을 보내지 못했다(node 는 그대로다)" }
     Step "2/3 node 를 $label 로 다시 띄운다(1~2분. Gemma 3 는 읽는 데 더 걸린다)"
     $rc = Invoke-Vm "node" "$VmSh model $what"
-    if ($rc -ne 0) { Die "node 를 바꾸지 못했다(logs node 로 본다. 정책은 두 모델 승인 상태로 남아 있다: model $what 을 다시 실행)" }
+    if ($rc -ne 0) {
+      Warn "정책이 두 모델 승인 상태다. model status 로 확인하고 model $what 을 다시 실행한다"
+      Die "node 를 바꾸지 못했다(logs node 로 본다)"
+    }
     Step "3/3 정책: 승인 모델을 $label 만 남겨 PC 에서 서명 → gw"
     $rc = Send-Policy @() $what
+    if ($rc -ne 0) { Warn "정책이 두 모델 승인 상태로 남았을 수 있다. model status 로 확인하고 model $what 을 다시 실행한다" }
   } else {
     Step "1/2 node 를 모의 모델로 다시 띄운다(모의 모델은 원래 승인 목록에 있다)"
     $rc = Invoke-Vm "node" "$VmSh model mock"
-    if ($rc -ne 0) { Die "node 를 바꾸지 못했다(logs node 로 본다)" }
+    if ($rc -ne 0) { Die "node 를 바꾸지 못했다(logs node 로 확인한 뒤 model mock 을 다시 실행한다)" }
     Step "2/2 정책: 승인 모델을 원래 목록(모의 모델)으로 PC 에서 서명 → gw"
     $rc = Send-Policy @() "mock"
   }
-  if ($rc -ne 0) { Die "모델 바꾸기 실패(model status 로 지금 상태를 본다)" }
+  if ($rc -ne 0) { Die "모델 바꾸기 실패(model status 로 확인한 뒤 model $what 을 다시 실행한다)" }
   Step "확인"
-  Show-ModelState
+  Show-ModelState | Out-Null
   Say "열쇠·이미지는 그대로다. 단말 화면 결과의 '모델 응답 · <모델>' 도 $label 로 바뀐다. 다른 모델: model gpt2 | model gemma3 | model mock"
   return 0
 }
@@ -1081,6 +1139,7 @@ switch ($Command.ToLower()) {
   "vm-prepare" { $code = Cmd-VmPrepare }
   "build" { $code = Cmd-Build }
   "push" { $code = Cmd-Push }
+  "backups" { $code = Cmd-Backups }
   "up" { $code = Cmd-Up }
   "down" { $code = Cmd-Down }
   "status" { $code = Cmd-Status }

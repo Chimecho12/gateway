@@ -5,6 +5,7 @@
 #   ctl <relay|node> <ctl 인자...>       그 VM 컨테이너 안에서 lab.tools.ctl(자기 자신 127.0.0.1 에만 명령, FR-OPS-06)
 #   run <ID...> [--experimenter]          term: 22건 시나리오(lab.terminal.run). 토큰은 표준 입력 'NAME=값' 줄로만 받는다
 #   attack-send <R01|...|OK|APV>          term: 공격·정상 요청 한 건(lab.terminal.attack send). 토큰은 표준 입력으로
+#   model-test <short|doc>                term: 짧은 질문 또는 공개 자료 첨부 요청 한 건의 판정만 반환
 #   bypass                                relay: C08 우회 시도(lab.tools.bypass)
 #   probe [@서비스] <주소[:포트]...>      도달 확인(deploy/vm/common/probe.py). 기본은 term 의 단말 컨테이너에서
 #   observe <relay|node> [N]              relay·node: 본 것 요약(deploy/vm/common/observe.py)
@@ -28,9 +29,11 @@ role() { python3 -c "import json; print(json.load(open('.n2sf-bundle.json', enco
 cid() { local id; id=$($DC ps -q "$1" 2>/dev/null | head -1); [ -n "$id" ] || { echo "컨테이너가 없다: $1 (up 을 먼저 한다)" >&2; return 1; }; echo "$id"; }
 # 표준 입력의 'NAME=값' 줄 중 허용한 이름만 export(값은 출력하지 않는다)
 read_tokens() {
-  local line name
+  local line name first=1
   while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$first" = 1 ]; then line="${line#$'\xef\xbb\xbf'}"; first=0; fi
     line="${line%$'\r'}"
+    [[ "$line" = *=* ]] || continue
     name="${line%%=*}"
     case " $TOKEN_NAMES " in *" $name "*) export "$name=${line#*=}" ;; esac
   done
@@ -77,6 +80,11 @@ put_file() {
   cat > "$tmp" || { rm -f "$tmp"; return 1; }
   [ -s "$tmp" ] || { rm -f "$tmp"; echo "받은 내용이 비어 있다" >&2; return 1; }
   chmod "$mode" "$tmp" && mv -f "$tmp" "$dst"
+}
+
+put_stdin_json() {
+  # Windows PowerShell 5.1 의 표준 입력 BOM 을 없애고 UTF-8 로 저장한다.
+  sed $'1s/^\xef\xbb\xbf//' | put_file "$@"
 }
 
 case "$CMD" in
@@ -135,6 +143,26 @@ case "$CMD" in
     # shellcheck disable=SC2046
     docker exec $(env_args) -e N2SF_ATTACK_RESULTS=- "$id" python3 -m lab.terminal.attack send "$@" | grep -v '^N2SF-RESULT '
     exit "${PIPESTATUS[0]}" ;;
+  model-test)
+    case "${1:-}" in short|doc) ;; *) exit 2 ;; esac
+    read_tokens || exit 2
+    id=$(cid terminal) || exit 3
+    # shellcheck disable=SC2046
+    docker exec -i $(env_args) "$id" python3 - "$1" <<'PY'
+import sys
+
+from lab.terminal.client import Terminal
+
+terminal = Terminal()
+prompt = "Please summarize in one sentence why public transport matters."
+docs = ()
+if sys.argv[1] == "doc":
+    prompt = "Summarize the attached schedule in one sentence."
+    docs = ("D-1001",)
+reply = terminal.send(terminal.question(prompt, docs))
+sys.exit(0 if reply.action == "PASS" else 1)
+PY
+    ;;
   bypass)
     id=$(cid relay) || exit 3
     docker exec "$id" python3 -m lab.tools.bypass ;;
@@ -155,16 +183,16 @@ case "$CMD" in
       put_file state/policy_live/policy_bundle.json 644 < "$1" || exit 1
       rm -f "$1"
     else
-      put_file state/policy_live/policy_bundle.json 644 || exit 1
+      put_stdin_json state/policy_live/policy_bundle.json 644 || exit 1
     fi
     python3 -c "import json; b=json.load(open('state/policy_live/policy_bundle.json', encoding='utf-8')); print('운영 중 정책을 바꿨다:', b['policy_version'], '발행', b['issue'])" ;;
   token-put)
     [ "$(role)" = term ] || { echo "단말 화면 토큰은 term 에만 넣는다" >&2; exit 2; }
     [ -d run/ui ] || { echo "단말 화면 폴더(run/ui)가 없다. 이 배포에는 단말 화면이 없다" >&2; exit 3; }
-    put_file run/ui/token.json 640 || exit 1
+    put_stdin_json run/ui/token.json 640 || exit 1
     python3 - run/ui/token.json <<'PY' || { rm -f run/ui/token.json; exit 1; }
 import base64, json, sys, time
-d = json.load(open(sys.argv[1], encoding="utf-8"))
+d = json.load(open(sys.argv[1], encoding="utf-8-sig"))
 assert isinstance(d, dict) and set(d) <= {"user", "experimenter"} and d.get("user"), "user·experimenter 토큰만 둔다"
 for k, t in d.items():
     p = t.split(".")[1]

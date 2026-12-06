@@ -10,7 +10,8 @@ const LABELS: Record<string, string> = {
 /** 응답한 모델의 표시 이름. 모르는 식별자는 그대로, 모의 모델(mock-llm-*, lab-ext-*)은 '모의 모델(식별자)'. */
 export function modelLabel(id: string | null | undefined): string {
   if (!id) return "-";
-  if (LABELS[id]) return LABELS[id];
+  const label = LABELS[id];
+  if (typeof label === "string") return label;
   if (/^(mock-llm|lab-ext)-/.test(id)) return `모의 모델(${id})`;
   return id;
 }
@@ -24,8 +25,7 @@ export function approvedModelsOf(policyVersion: string | null | undefined): stri
   if (!policyVersion) return "-";
   const parts = policyVersion.split("-");
   const names: string[] = [];
-  if (parts.includes("gpt2")) names.push(LABELS.gpt2);
-  if (parts.includes("gemma3")) names.push(LABELS["gemma-3-270m-it"]);
-  if (!names.length) return "모의 모델";
-  return names.length > 1 ? `${names.join("·")}(바꾸는 중)` : names[0];
+  if (parts.includes("gpt2")) names.push(modelLabel("gpt2"));
+  if (parts.includes("gemma3")) names.push(modelLabel("gemma-3-270m-it"));
+  return names.length > 1 ? `${names.join("·")}(바꾸는 중)` : names[0] ?? "모의 모델";
 }

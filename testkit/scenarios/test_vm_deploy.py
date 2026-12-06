@@ -32,7 +32,7 @@ PS1 = ROOT / "deploy" / "virtualbox" / "n2sf.ps1"
 INSTALL = ROOT / "deploy" / "vm" / "common" / "install-bundle.sh"
 VMSH = ROOT / "deploy" / "vm" / "common" / "n2sf-vm.sh"
 REHEARSAL = ROOT / "deploy" / "vm" / "sim" / "rehearsal"
-SUBCOMMANDS = ("doctor", "vm-prepare", "build", "push", "up", "down", "status", "logs", "check", "regress", "token", "ui",
+SUBCOMMANDS = ("doctor", "vm-prepare", "build", "push", "backups", "up", "down", "status", "logs", "check", "regress", "token", "ui",
                "attack", "send", "observe", "path2", "wait", "resume", "reset", "model", "clip", "hf-token", "open")
 VM_PORTS = {"gw": 2231, "term1": 2232, "term2": 2233, "relay": 2234, "node": 2235}
 
@@ -72,6 +72,8 @@ def test_pc_tool_is_utf8_bom_without_powershell7_only_syntax():
     code = "\n".join(line for line in data[3:].decode("utf-8").splitlines() if not line.lstrip().startswith("#"))
     for ps7 in ("??", "?.", "-Parallel", "$PSStyle", "Join-String", "-AsHashtable", "ConvertFrom-Json -Depth", "clean {"):
         assert ps7 not in code, ps7
+    assert re.search(r"\$Utf8 = New-Object System\.Text\.UTF8Encoding \$false\n"
+                     r"try \{ \[Console\]::InputEncoding = \$Utf8 \} catch \{ \}", code)
 
 
 def test_pc_tool_parses_with_windows_powershell_5():
@@ -81,6 +83,31 @@ def test_pc_tool_parses_with_windows_powershell_5():
     r = subprocess.run([exe, "-NoProfile", "-Command", script], env={**os.environ, "N2SF_PS1": str(PS1)},
                        capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=120)
     assert r.stdout.splitlines()[0] == "5 0", r.stdout + r.stderr
+
+
+def test_pc_tool_ssh_remote_command_literals_do_not_contain_double_quotes():
+    script = """
+$t = $null; $e = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:N2SF_PS1, [ref]$t, [ref]$e)
+$calls = $ast.FindAll({
+  param($node)
+  $node -is [System.Management.Automation.Language.CommandAst] -and
+    $node.GetCommandName() -in @('Invoke-Vm', 'Get-VmOutput', 'Invoke-VmTty')
+}, $true)
+if ($calls.Count -lt 10 -or $e.Count) { exit 2 }
+foreach ($call in $calls) {
+  $arg = $call.CommandElements[2]
+  if ($arg -is [System.Management.Automation.Language.VariableExpressionAst]) { continue }
+  if ($arg -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -and
+      $arg -isnot [System.Management.Automation.Language.ExpandableStringExpressionAst]) { exit 3 }
+  if ($arg.Value.Contains([char]34)) { Write-Output $arg.Extent.StartLineNumber; exit 1 }
+}
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    r = subprocess.run([_powershell(), "-NoProfile", "-EncodedCommand", encoded],
+                       env={**os.environ, "N2SF_PS1": str(PS1)}, capture_output=True,
+                       encoding="utf-8", errors="replace", check=False, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_pc_tool_help_lists_every_subcommand_and_reports_config_errors(tmp_path):
@@ -206,7 +233,7 @@ def test_configs_point_at_the_same_five_vms_and_hold_no_secrets():
         assert cfg["ssh_host"] == "127.0.0.1" and cfg["ssh_user"] == "n2sflab"
         assert not {k.lower() for k in _keys(cfg)} & {"password", "passwd", "secret", "token", "private_key"}  # 열쇠는 경로만
     assert real["control_url"] == "http://192.168.60.10:8087" and real["ui_port"] == 8090
-    assert real["ssh_key"] == "%USERPROFILE%\\.ssh\\id_ed25519" and real["vbox"]["node_memory_mb"] == 2048
+    assert real["ssh_key"] == "%USERPROFILE%\\.ssh\\id_ed25519_n2sf" and real["vbox"]["node_memory_mb"] == 2048
     assert "compose_extra" not in real["vms"]["node"]  # 모의 전용 덮어쓰기는 실제 VM 에 쓰지 않는다
     assert sim["control_url"] == "http://127.0.0.1:18087" and sim["ui_port"] == 18090
     assert sim["vms"]["node"]["compose_extra"] == "deploy/vm/sim/rehearsal/node-threads.yml"
@@ -468,7 +495,7 @@ def test_regress_plan_covers_the_22_rows_once_in_suite_order():
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$FAKE_LOG"
 case "$1" in
-  load) echo "Loaded image: fake:local" ;;
+  load) [ -z "${FAKE_LOAD_FAILURE:-}" ] || exit 7; echo "Loaded image: fake:local" ;;
   exec)
     [ -n "${N2SF_TOKEN:-}" ] && echo "env N2SF_TOKEN set" >> "$FAKE_LOG"
     [ -n "${N2SF_TOKEN_ADMIN:-}" ] && echo "env N2SF_TOKEN_ADMIN set" >> "$FAKE_LOG"
@@ -493,6 +520,7 @@ case "$1" in
   -v) exit 1 ;;
   test) shift; test "$@"; exit $? ;;
   install) shift; while [ $# -gt 0 ]; do case "$1" in -o|-g|-m) shift 2 ;; -d) shift ;; *) mkdir -p "$1"; shift ;; esac; done ;;
+  rm) "$@"; exit $? ;;
 esac
 exit 0
 """
@@ -567,7 +595,7 @@ def _old_lab(env: dict) -> Path:
     return lab
 
 
-@pytest.mark.parametrize("script", ["deploy/vm/common/install-bundle.sh", "deploy/vm/common/n2sf-vm.sh", "scripts/vm_rehearsal.sh",
+@pytest.mark.parametrize("script", ["deploy/vm/common/install-bundle.sh", "deploy/vm/common/n2sf-vm.sh", "scripts/vm_rehearsal.sh", "scripts/container_tests.sh",
                                     "deploy/vm/sim/rehearsal/host-entrypoint.sh", "deploy/vm/sim/rehearsal/make-oldlab.sh"])
 def test_vm_side_scripts_parse(script):
     r = subprocess.run([_bash(), "-n", script], cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace", check=False)
@@ -622,7 +650,44 @@ def test_install_gw_and_node_env(tmp_path, fakes):
     dotenv = (lab / ".env").read_text(encoding="utf-8")
     assert re.search(r"^COMPOSE_FILE=docker-compose.yml:deploy/vm/node/compose.override.yml:deploy/compose.gpt2.yml"
                      r":deploy/vm/sim/rehearsal/node-threads.yml$", dotenv, re.M)
-    assert len([p for p in lab.parent.iterdir() if p.name.startswith("n2sf-lab.old-")]) == 1  # gw 배포를 보관
+    assert not list(lab.parent.glob("n2sf-lab.old-*"))
+    assert (lab.with_name("n2sf-lab.previous") / ".n2sf-bundle.json").is_file()
+
+
+def test_install_keeps_one_previous_deployment_and_shares_equal_weights(tmp_path, fakes):
+    env, _ = fakes
+    lab = _old_lab(env)
+    script = _bundle(tmp_path / "bundle", "node", model="gpt2")
+    weights = "lab/models/hf/gpt2/model.safetensors"
+    data = b"fake weights"
+    with tarfile.open(script.parent / "models.tar", "w") as tar:
+        info = tarfile.TarInfo(weights)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    vm_bundle.write_sums(script.parent)
+    for _ in range(3):
+        r = _sh(script, "node", "--keep", env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+
+    old, = lab.parent.glob("n2sf-lab.old-*")
+    assert (old / "old.txt").is_file() and not (lab / ".n2sf-installing").exists()
+    previous = lab.with_name("n2sf-lab.previous")
+    assert (lab / weights).read_bytes() == data
+    assert (lab / weights).samefile(previous / weights)
+    assert not lab.with_name("n2sf-lab.replacing").exists()
+
+
+def test_install_reports_recovery_and_preserves_old_lab_if_image_load_fails(tmp_path, fakes):
+    env, _ = fakes
+    lab = _old_lab(env)
+    script = _bundle(tmp_path / "bundle", "term")
+    r = _sh(script, "term", env={**env, "FAKE_LOAD_FAILURE": "1"})
+    assert r.returncode == 7 and "새 폴더 미완" in r.stderr and "폴더 복구: " in r.stderr
+    old, = lab.parent.glob("n2sf-lab.old-*")
+    assert old.name in r.stderr and (old / "old.txt").is_file()
+    assert (lab / ".n2sf-installing").is_file() and not (lab / ".n2sf-bundle.json").exists()
+    r = _sh(script, "term", env=env)
+    assert r.returncode == 1 and "미완 설치가 남아 있다" in r.stderr
 
 
 def test_install_refuses_a_damaged_or_foreign_bundle_without_touching_the_old_lab(tmp_path, fakes):
@@ -662,11 +727,12 @@ def _jwt(exp: float) -> str:
     return f"{enc({'alg': 'EdDSA'})}.{enc({'exp': int(exp)})}.c2ln"
 
 
-def test_vm_token_put_keeps_only_terminal_tokens_and_never_prints_them(fakes):
+@pytest.mark.parametrize("prefix", ["", "\ufeff"], ids=["UTF-8", "UTF-8-BOM"])
+def test_vm_token_put_keeps_only_terminal_tokens_and_never_prints_them(fakes, prefix):
     env, _ = fakes
     lab = _deployed(env, "term")
     tok = _jwt(time.time() + 3600)
-    r = _sh(VMSH, "token-put", env=env, stdin=json.dumps({"user": tok, "experimenter": tok}))
+    r = _sh(VMSH, "token-put", env=env, stdin=prefix + json.dumps({"user": tok, "experimenter": tok}))
     assert r.returncode == 0, r.stdout + r.stderr
     assert tok not in r.stdout + r.stderr and "만료" in r.stdout
     assert json.loads((lab / "run" / "ui" / "token.json").read_text(encoding="utf-8"))["user"] == tok
@@ -678,10 +744,11 @@ def test_vm_token_put_keeps_only_terminal_tokens_and_never_prints_them(fakes):
     assert missing.returncode == 3 and "push" in missing.stderr
 
 
-def test_vm_attack_send_passes_token_names_only_and_hides_result_lines(fakes):
+@pytest.mark.parametrize("prefix", ["", "\ufeff"], ids=["UTF-8", "UTF-8-BOM"])
+def test_vm_attack_send_passes_token_names_only_and_hides_result_lines(fakes, prefix):
     env, log = fakes
     _deployed(env, "term")
-    r = _sh(VMSH, "attack-send", "R01", env=env, stdin="N2SF_TOKEN=secret-user\nN2SF_TOKEN_ADMIN=secret-admin\n")
+    r = _sh(VMSH, "attack-send", "R01", env=env, stdin=prefix + "N2SF_TOKEN=secret-user\nN2SF_TOKEN_ADMIN=secret-admin\n")
     assert r.returncode == 0, r.stdout + r.stderr
     calls = log.read_text(encoding="utf-8")
     assert "docker exec -e N2SF_TOKEN -e N2SF_ATTACK_RESULTS=- cid123 python3 -m lab.terminal.attack send R01" in calls

@@ -20,7 +20,7 @@ from backend.common.conditional import conditional_json, etag_of, matches
 from backend.common.policy import append_status
 from backend.common.signing import KeyRing
 from backend.common.telemetry import TelemetryEmitter
-from backend.pathmon.monitor import Pathmon
+from backend.pathmon.monitor import PathAggregator, Pathmon
 from testkit.fixtures import TEST_KEY_CONFIG_SHA256, build_world
 
 REF_A, REF_B, REF_C = "a" * 64, "b" * 64, "c" * 64
@@ -93,6 +93,14 @@ def test_pl02b_evicted_requests_leave_no_sequence_behind(pm):
     assert mon.ingest(event(REF_C, "auth", pv=pv))
     assert set(mon.aggregator.req_seq) == set(mon.aggregator.requests) == {REF_B, REF_C}
     assert [r["request_ref"] for r in mon.live()["requests"]] == [REF_C, REF_B]
+
+
+def test_pl02c_default_minute_scan_is_bounded_to_1000_requests():
+    agg = PathAggregator()
+    for n in range(1001):
+        agg.add(event(f"{n:064x}", "auth"))
+    assert len(agg.requests) == len(agg.req_seq) == 1000
+    assert f"{0:064x}" not in agg.requests
 
 
 def test_pl03_minute_counts_and_destination_status(pm):

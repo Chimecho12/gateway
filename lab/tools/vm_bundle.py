@@ -187,6 +187,8 @@ def pack_models(models: Path, out: Path, names: list[str]) -> list[str]:
                 p = models / pin.dir_name / f
                 if p.is_file():
                     tar.add(p, arcname=f"{MODELS_DIR.as_posix()}/{pin.dir_name}/{f}", recursive=False, filter=norm)
+            if name == "gemma3":
+                tar.add(ROOT / "deploy/vm/node/NOTICE", arcname=(MODELS_DIR / "NOTICE").as_posix(), filter=norm)
             packed.append(name)
     return packed
 

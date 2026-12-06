@@ -24,7 +24,7 @@ def main() -> None:
     a = ap.parse_args()
     t = Terminal()
     declare = None if a.declare == "none" else a.declare
-    text = a.text.replace("\n", "\n")
+    text = a.text.replace("\\n", "\n")
     for doc_id in a.doc:
         if doc_id not in t.documents:
             raise SystemExit(f"업무 단말에 없는 자료: {doc_id}. 가진 자료: {', '.join(sorted(t.documents))}")

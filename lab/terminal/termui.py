@@ -86,7 +86,12 @@ TRANSPORT_LABELS = (
     {"id": "plain", "label": "경로 ① 실험(평문, 실험 정책·실험자 토큰)"},
 )
 
-app = make_app("termui", max_body=MAX_BODY, ui_headers=True)  # 모든 응답에 보안 헤더(control 과 같은 수준)
+def allowed_hosts() -> tuple[str, ...]:
+    extra = (host.strip() for host in os.environ.get("N2SF_UI_ALLOWED_HOSTS", "").split(","))
+    return ("127.0.0.1", "localhost", *(host for host in extra if host))
+
+
+app = make_app("termui", max_body=MAX_BODY, ui_headers=True, allowed_hosts=allowed_hosts())
 _slots = asyncio.Semaphore(MAX_INFLIGHT)
 
 
@@ -240,13 +245,13 @@ def parse_question(raw: bytes, known_docs: set[str]) -> Question:
     return Question(text, tuple(docs), DECLARES[declare], model, transport)
 
 
-def mask(value: str | None, head: int = 4, tail: int = 3) -> str | None:
+def mask(value: str | None, head: int = 4) -> str | None:
     """화면 표시용 가린 값. 원값은 내지 않는다."""
     if not value:
         return None
-    if len(value) <= head + tail:
+    if len(value) <= head:
         return "*" * len(value)
-    return f"{value[:head]}…{value[-tail:]}"
+    return f"{value[:head]}…"
 
 
 def short_ref(ref: str | None) -> str | None:
@@ -336,6 +341,9 @@ async def info():
 
 @app.post("/api/ask")
 async def ask(request: Request):
+    types = request.headers.getlist("content-type")
+    if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
+        return _err(415, "unsupported_media_type", "Content-Type은 application/json이어야 한다")
     raw = await request.body()
     try:
         q = parse_question(raw, set(terminal_documents()))
@@ -464,7 +472,7 @@ def check(argv: list[str]) -> int:
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     a = ap.parse_args(argv)
     transport = httpx.HTTPTransport(uds=a.uds) if a.uds else None
-    base = "http://termui" if a.uds else f"http://127.0.0.1:{a.port}"
+    base = "http://127.0.0.1" if a.uds else f"http://127.0.0.1:{a.port}"
     try:
         with httpx.Client(transport=transport, timeout=2.0) as client:
             r = safe_http.request(client, "GET", f"{base}/healthz", max_bytes=4096)

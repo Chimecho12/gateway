@@ -3,7 +3,7 @@
   "kind": "virtualbox",
   "ssh_host": "127.0.0.1",
   "ssh_user": "n2sflab",
-  "ssh_key": "%USERPROFILE%\\.ssh\\id_ed25519",
+  "ssh_key": "%USERPROFILE%\\.ssh\\id_ed25519_n2sf",
   "known_hosts": "%USERPROFILE%\\.ssh\\known_hosts",
   "vms": {
     "gw": {"port": 2231, "role": "gw", "vbox": "n2sf-gw"},

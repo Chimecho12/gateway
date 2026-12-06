@@ -133,19 +133,37 @@ foreach ($n in "n2sf-gw", "n2sf-relay", "n2sf-node", "n2sf-term1", "n2sf-term2")
 
 
 # =====================================================================
-# [2-3] PC 에 SSH 열쇠가 있는지(True 면 2-4 를 건너뛴다)
+# [2-3] PC 에 시연 전용 SSH 열쇠가 있는지(True 면 열쇠 생성만 건너뛴다)
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: 없음
 # =====================================================================
-Test-Path "$env:USERPROFILE\.ssh\id_ed25519"
+Test-Path "$env:USERPROFILE\.ssh\id_ed25519_n2sf"
 
 
 # =====================================================================
-# [2-4] (2-3 이 False 일 때만) SSH 열쇠 만들기. 질문이 세 번 나오면 Enter 만 세 번 누른다
+# [2-4] (2-3 이 False 일 때만) 시연 전용 SSH 열쇠 만들기. 암호를 정해 두 번 입력한다
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: 없음
 # =====================================================================
-ssh-keygen -t ed25519
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh" | Out-Null
+ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\id_ed25519_n2sf"
+
+
+# =====================================================================
+# [2-17] OpenSSH ssh-agent 서비스 켜기(처음 한 번)
+# 실행 위치: [PC PowerShell(관리자)]
+# 바꿀 값: 없음
+# =====================================================================
+Set-Service ssh-agent -StartupType Manual
+Start-Service ssh-agent
+
+
+# =====================================================================
+# [2-18] 현재 사용자로 시연 전용 열쇠를 ssh-agent 에 올리기
+# 실행 위치: [PC PowerShell]
+# 바꿀 값: 없음
+# =====================================================================
+ssh-add "$env:USERPROFILE\.ssh\id_ed25519_n2sf"
 
 
 # =====================================================================
@@ -154,7 +172,7 @@ ssh-keygen -t ed25519
 # 바꿀 값: 없음
 # =====================================================================
 foreach ($p in 2231, 2232, 2233, 2234, 2235) {
-  $r = ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -p $p n2sflab@127.0.0.1 "hostname" 2>&1
+  $r = ssh -i "$env:USERPROFILE\.ssh\id_ed25519_n2sf" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -p $p n2sflab@127.0.0.1 "hostname" 2>&1
   "포트 $p → $r"
 }
 
@@ -165,7 +183,11 @@ foreach ($p in 2231, 2232, 2233, 2234, 2235) {
 # 바꿀 값: $PORT = Permission denied 가 나온 포트(2231~2235 중 하나). 포트마다 이 블록을 한 번씩
 # =====================================================================
 $PORT = 2231
-Get-Content "$env:USERPROFILE\.ssh\id_ed25519.pub" | ssh -p $PORT n2sflab@127.0.0.1 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[Console]::InputEncoding = $utf8
+$OutputEncoding = $utf8
+$pub = (Get-Content -LiteralPath "$env:USERPROFILE\.ssh\id_ed25519_n2sf.pub" -ErrorAction Stop).Trim()
+("no-agent-forwarding,no-X11-forwarding " + $pub) | ssh -o PubkeyAuthentication=no -o StrictHostKeyChecking=accept-new -p $PORT n2sflab@127.0.0.1 'umask 077 && mkdir -p ~/.ssh && chmod 700 ~/.ssh && tr -d "\r" >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
 
 
 # =====================================================================
@@ -173,7 +195,7 @@ Get-Content "$env:USERPROFILE\.ssh\id_ed25519.pub" | ssh -p $PORT n2sflab@127.0.
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: 없음
 # =====================================================================
-ssh -p 2231 n2sflab@127.0.0.1
+ssh -i "$env:USERPROFILE\.ssh\id_ed25519_n2sf" -o IdentitiesOnly=yes -p 2231 n2sflab@127.0.0.1
 
 
 # =====================================================================
@@ -191,7 +213,7 @@ exit
 # 바꿀 값: 없음
 # =====================================================================
 foreach ($p in 2231, 2232, 2233, 2234, 2235) {
-  $v = ssh -o BatchMode=yes -o ConnectTimeout=5 -p $p n2sflab@127.0.0.1 "date +%s"
+  $v = ssh -i "$env:USERPROFILE\.ssh\id_ed25519_n2sf" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -p $p n2sflab@127.0.0.1 "date +%s"
   $d = [int64]$v - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   "포트 $p : PC 보다 $d 초"
 }
@@ -203,7 +225,7 @@ foreach ($p in 2231, 2232, 2233, 2234, 2235) {
 # 바꿀 값: $PORT = 어긋난 VM 의 포트
 # =====================================================================
 $PORT = 2231
-ssh -t -p $PORT n2sflab@127.0.0.1 "sudo date -u -s @$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) && date"
+ssh -i "$env:USERPROFILE\.ssh\id_ed25519_n2sf" -o IdentitiesOnly=yes -t -p $PORT n2sflab@127.0.0.1 "sudo date -u -s @$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) && date"
 
 
 # =====================================================================
@@ -221,7 +243,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\virtualbox\n2sf.ps1
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: 없음
 # =====================================================================
-ssh -p 2231 n2sflab@127.0.0.1 "ip -br link show enp0s10"
+ssh -i "$env:USERPROFILE\.ssh\id_ed25519_n2sf" -o IdentitiesOnly=yes -p 2231 n2sflab@127.0.0.1 "ip -br link show enp0s10"
 
 
 # =====================================================================
@@ -231,8 +253,11 @@ ssh -p 2231 n2sflab@127.0.0.1 "ip -br link show enp0s10"
 # =====================================================================
 $REPO = "C:\n2sf\gateway_project"
 Set-Location $REPO
-scp -P 2231 .\deploy\vm\common\60-n2sf.yaml n2sflab@127.0.0.1:/tmp/60-n2sf.yaml
-ssh -t -p 2231 n2sflab@127.0.0.1 "sudo install -m 600 /tmp/60-n2sf.yaml /etc/netplan/60-n2sf.yaml && sudo netplan apply && ip -br link show enp0s10"
+$KEY = "$env:USERPROFILE\.ssh\id_ed25519_n2sf"
+scp -i $KEY -o IdentitiesOnly=yes -P 2231 .\deploy\vm\common\60-n2sf.yaml n2sflab@127.0.0.1:/tmp/60-n2sf.yaml
+if ($LASTEXITCODE -eq 0) {
+  ssh -i $KEY -o IdentitiesOnly=yes -t -p 2231 n2sflab@127.0.0.1 "sudo install -m 600 /tmp/60-n2sf.yaml /etc/netplan/60-n2sf.yaml && sudo netplan apply && ip -br link show enp0s10"
+}
 
 
 # =====================================================================
@@ -284,6 +309,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\virtualbox\n2sf.ps1
 
 # =====================================================================
 # [3-3] 묶음을 다섯 VM 에 복사하고 설치(push). VM 마다 sudo 비밀번호를 물을 수 있다(VM 사용자 비밀번호, 화면에 안 보이는 것이 정상)
+# 실제 VM 에서는 다섯 대 모두 새 배포 전 스냅샷을 확인한 뒤에만 실행한다.
+# 묶음의 SHA256SUMS 는 전송 손상을 확인한다. 별도 서명은 없다.
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: $REPO (코드 폴더)
 # =====================================================================
@@ -333,7 +360,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\virtualbox\n2sf.ps1
 
 
 # =====================================================================
-# [3-8] 시연 전 점검: 정상 질문 3건의 응답 시간 재기(model test). 가장 느린 것이 10초 이상이면 3-9
+# [3-8] model test: 짧은 질문과 문서 첨부 요청을 각각 3번 잰다. 모두 PASS 여야 한다.
+# 가장 느린 응답 기준: 모의 모델 10초 미만, GPT-2 15초 미만, Gemma 3 18초 미만. 기준 이상이면 3-9.
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: $REPO (코드 폴더)
 # =====================================================================
@@ -614,13 +642,33 @@ foreach ($n in "n2sf-gw", "n2sf-term1", "n2sf-term2", "n2sf-relay", "n2sf-node")
 
 
 # =====================================================================
-# [6-7] VM 마다 보관된 옛 폴더 보기(push 가 날짜를 붙여 남긴 ~/n2sf-lab.old-<날짜>)
+# [6-7] VM 마다 보관 폴더 크기 보기(backups). 실제 VM 에서는 sudo 비밀번호를 물을 수 있다
+# 실행 위치: [PC PowerShell]
+# 바꿀 값: $REPO (코드 폴더)
+# =====================================================================
+$REPO = "C:\n2sf\gateway_project"
+Set-Location $REPO
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\virtualbox\n2sf.ps1 backups
+
+
+# =====================================================================
+# [6-8] 실제 VM 다섯 대에서 시연 전용 공개키 줄 제거. 6-3 뒤, 6-4 전에 실행
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: 없음
 # =====================================================================
-foreach ($p in 2231, 2232, 2233, 2234, 2235) {
-  $r = ssh -o BatchMode=yes -o ConnectTimeout=5 -p $p n2sflab@127.0.0.1 "hostname; ls -d ~/n2sf-lab.old-* 2>/dev/null; df -h ~ | tail -1"
-  "--- 포트 $p"; $r
+& {
+  $KEY = "$env:USERPROFILE\.ssh\id_ed25519_n2sf"
+  $fields = (Get-Content -LiteralPath "$KEY.pub" -ErrorAction Stop).Trim() -split '\s+', 3
+  if ($fields.Count -lt 2 -or $fields[0] -cne 'ssh-ed25519' -or $fields[1] -cnotmatch '^[A-Za-z0-9+/]+={0,2}$') { throw "시연 전용 공개키 파일을 확인한다" }
+  $remove = 'set -e; tmp=$(mktemp ~/.ssh/authorized_keys.XXXXXX); trap ''rm -f -- $tmp'' EXIT; awk -v key=__KEY__ ''!($1 == "ssh-ed25519" && $2 == key || $1 == "no-agent-forwarding,no-X11-forwarding" && $2 == "ssh-ed25519" && $3 == key)'' ~/.ssh/authorized_keys > $tmp; chmod 600 $tmp; mv -- $tmp ~/.ssh/authorized_keys'
+  $encoded = [Convert]::ToBase64String([System.Text.Encoding]::ASCII.GetBytes($remove.Replace('__KEY__', $fields[1])))
+  $failed = @()
+  foreach ($p in 2231, 2232, 2233, 2234, 2235) {
+    ssh -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -p $p n2sflab@127.0.0.1 "printf %s $encoded | base64 -d | bash"
+    if ($LASTEXITCODE -eq 0) { "포트 $p 제거 완료" } else { $failed += $p }
+  }
+  if ($failed.Count) { Write-Warning "포트 $($failed -join ', ') 제거 실패. 해당 VM 콘솔에서 시연 공개키 줄을 제거한다." }
+  else { ssh-add -d $KEY }
 }
 
 
@@ -658,7 +706,7 @@ foreach ($p in 2231, 2232, 2233, 2234, 2235) { ssh-keygen -R "[127.0.0.1]:$p" }
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: 없음
 # =====================================================================
-$K = "$env:USERPROFILE\.ssh\id_ed25519"
+$K = "$env:USERPROFILE\.ssh\id_ed25519_n2sf"
 icacls $K /inheritance:r
 icacls $K /grant:r "$($env:USERNAME):F"
 icacls $K
@@ -666,6 +714,7 @@ icacls $K
 
 # =====================================================================
 # [8-1] 리허설 모의 띄우기: VM 5대 대신 Docker 컨테이너 5대("옛 실습이 깔린 VM" 상태). 1~3분
+# 모의 호스트는 특권 컨테이너이며 Docker Desktop 커널을 공유한다. 연습 뒤 [8-3] 으로 정리한다.
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: $REPO (코드 폴더)
 # =====================================================================
@@ -706,6 +755,8 @@ Set-Location $REPO
 
 # =====================================================================
 # [9-1] (Gemma 3) 모델 페이지 열기: 로그인한 뒤 약관 동의 단추를 누른다
+# Gemma Terms of Use https://gemma.ai/resources/terms/
+# Gemma Prohibited Use Policy https://gemma.ai/resources/prohibited-use/
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: 없음
 # =====================================================================
@@ -756,6 +807,7 @@ Select-String -Path $cfgPath -Pattern '"model"'
 
 # =====================================================================
 # [9-6] (Gemma 3) 이미 올린 게이트웨이의 node 를 Gemma 3 로 바꾸기(model gemma3). 열쇠는 그대로, 1~3분
+# 가중치 묶음은 팀 밖으로 넘기지 않는다. 완료 뒤 [3-8] 로 문서 유무별 응답 시간을 확인한다.
 # 실행 위치: [PC PowerShell]
 # 바꿀 값: $REPO (코드 폴더)
 # =====================================================================

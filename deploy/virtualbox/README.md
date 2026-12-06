@@ -57,7 +57,7 @@ PowerShell 은 ssh·scp·docker 를 부르는 얇은 층이다. 논리는 시험
 |---|---|---|
 | `ssh_host`, `ssh_user` | 127.0.0.1, n2sflab | 같음 |
 | `vms.<vm>.port` | gw 2231, term1 2232, term2 2233, relay 2234, node 2235(NAT 포트 전달) | 같음(모의 호스트의 127.0.0.1 공개) |
-| `ssh_key`, `known_hosts` | `%USERPROFILE%\.ssh\id_ed25519`, `%USERPROFILE%\.ssh\known_hosts` | `.run/vm_rehearsal/ssh/`(모의 전용, 실행마다 새로 만듦) |
+| `ssh_key`, `known_hosts` | `%USERPROFILE%\.ssh\id_ed25519_n2sf`, `%USERPROFILE%\.ssh\known_hosts` | `.run/vm_rehearsal/ssh/`(모의 전용, 실행마다 새로 만듦) |
 | `control_url` | `http://192.168.60.10:8087`(host-only 관리망) | `http://127.0.0.1:18087`(모의 관리망 중계) |
 | `ui_port` | 8090 | 18090 |
 | `model` | gpt2 | gpt2 |
@@ -75,6 +75,7 @@ PowerShell 은 ssh·scp·docker 를 부르는 얇은 층이다. 논리는 시험
 | `vm-prepare` | 실제 VM 만. node 메모리 2048MB, gw 4번 어댑터 host-only(주소 192.168.60.1 인 어댑터를 쓰거나 만들고 무차별 모드 모두 허용. create-vms.ps1 과 같은 방식), 다섯 대 headless 켜기. 이미 맞으면 `(건너뜀)` | 바꿀 VM 이 ACPI 종료로 120초 안에 꺼지지 않으면 멈추고 안내 |
 | `build [-Force]` | 화면 자산(없을 때만, node:22 컨테이너), 이미지 4종(`n2sf-lab`·`n2sf-terminal`·`n2sf-relay-test`·`n2sf-node`), GPT-2·distilgpt2 가중치(고정 리비전, 해시 확인, 없을 때만 받음), `docker save`(VM 마다 그 VM 이 쓰는 이미지만), 묶음. 묶음이 있으면 묻지 않고 `-Force` 일 때만 다시 만든다. 다시 만들면 provision 을 새로 해 열쇠가 모두 바뀌므로 다섯 VM 모두 `push` → `up` 한다 | 인터넷·Docker 필요. 해시가 다른 가중치는 넣지 않는다 |
 | `push [VM ...]` | 묶음을 다섯 VM 에 동시에 복사(창 없이)하고, VM 마다 차례로 `install-bundle.sh` 실행 | `push: 실패 N 대(그 VM 만 다시: push <VM>)` |
+| `backups` | 다섯 VM 의 보관 폴더별 크기 조회. sudo 비밀번호를 물을 수 있다 | |
 | `up`, `down` | gw → relay → node → term1 → term2 순서로 건강해질 때까지 켬(VM 마다 걸린 초), 끌 때는 반대 순서 | `<vm> 이 건강해지지 않았다(logs <vm> 로 본다)` |
 | `status` | VM 별 서비스 상태·건강, node 모델(GPT-2 또는 모의 모델로 물러남), gw 운영 중 정책, term 소켓·토큰 파일, control, 전달 | 건강하지 않은 서비스가 있으면 종료 1 |
 | `logs <VM> [서비스] [-Tail N]` | `docker compose logs` | |
@@ -89,7 +90,7 @@ PowerShell 은 ssh·scp·docker 를 부르는 얇은 층이다. 논리는 시험
 | `wait <suspended\|active> [목적지]` | control 에서 목적지 상태가 바뀔 때까지 최대 60초 | 종료 1 |
 | `resume [목적지]` | 관리자 A(작성자) 재개 요청 → 관리자 B(다른 계정) 승인(control API, 토큰은 메모리에만). 화면이 기본이고 이것은 예비 | |
 | `reset` | 공격 끄기, 경로 ② 끄기, 정지 상태면 안내(정지 해제는 두 관리자 절차로만) | |
-| `model status\|test\|gpt2\|mock` | `status`: node 모델과 gw 승인 모델. `test`: term1 에서 정상 요청 3건을 보내 가장 느린 응답 시간(10초 미만이면 그대로 시연). `gpt2`·`mock`: 열쇠·이미지를 바꾸지 않고 node 모델만 바꾼다. 쓰는 모델이 늘 승인 목록에 있게 순서를 맞춘다(gpt2: GPT-2 를 승인한 정책을 PC 에서 서명해 gw 에 넣은 뒤 node 를 다시 띄움. mock: node 를 `deploy/vm/node/compose.mock.yml` 을 붙여 다시 띄운 뒤 기본 정책). 승인 목록 밖 모델(R01)은 어느 쪽이든 D-DRF | `test` 는 10초 이상이거나 PASS 가 아닌 건이 있으면 종료 1. `gpt2` 는 GPT-2 묶음이 아니거나 가중치가 없으면 종료 3 |
+| `model status\|test\|gpt2\|gemma3\|mock` | `status` 는 node 모델과 gw 승인 모델을 본다. `test` 는 문서 없는 짧은 질문과 문서 첨부 요청을 각각 세 번 잰다. 기준은 모의 모델 10초 미만, GPT-2 15초 미만, Gemma 3 18초 미만이다. 모델 변경은 열쇠·이미지를 유지하며 정책과 node 모델을 바꾼다 | `test` 는 기준 이상이거나 PASS 가 아닌 건이 있으면 종료 1. 모델을 바꿀 선행 조건이 안 맞으면 종료 3 |
 | `clip A\|B\|clear` | `token` 이 쓴 관리자 A·B 토큰 파일을 클립보드에 하나 넣는다(값은 찍지 않음). 관제 화면의 토큰 칸에 Ctrl+V 한 뒤 `clip clear` | 토큰 파일이 없으면 `token` 안내 |
 | `open term\|live\|risk\|admin [-NoBrowser]` | 설정의 `ui_port`·`control_url` 로 단말 화면, 관제 실시간, 관제 위험·통제, 관리 대시보드를 기본 브라우저 새 탭으로 연다(관리자 B 용 탭 등). `-NoBrowser` 는 주소만 출력 | 모르는 이름은 종료 2 |
 
@@ -101,7 +102,7 @@ PowerShell 은 ssh·scp·docker 를 부르는 얇은 층이다. 논리는 시험
 
 1. 다섯 VM 이 이미 있어야 한다(위 '순서'. 사용자 n2sflab, 옛 실습 `~/n2sf-lab`, NAT SSH 127.0.0.1:2231~2235, gw·term 은 n2sf_guard 로 인터넷 막힘).
 2. `vm-prepare`: node 를 잠깐 꺼 메모리 2048MB, gw 를 잠깐 꺼 4번 어댑터를 host-only(192.168.60.1/24)로 붙인다. 어댑터를 새로 만들 때 Windows 가 권한을 물을 수 있다. gw 안에서는 netplan(`deploy/vm/common/60-n2sf.yaml`)이 `enp0s10` 을 주소 없이 올린다.
-3. SSH 열쇠: PC 에 `%USERPROFILE%\.ssh\id_ed25519` 가 없으면 `ssh-keygen -t ed25519`. 공개키는 VM 마다 한 번 비밀번호로 넣는다: `type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh -p 2231 n2sflab@127.0.0.1 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`(포트 2231~2235). 열쇠에 암호를 걸었다면 'OpenSSH Authentication Agent' 서비스를 켜고 `ssh-add` 한다(push 의 동시 복사는 암호를 물을 수 없다). 호스트 열쇠는 처음 접속 때 `known_hosts` 에 자동으로 적는다(accept-new).
+3. [시연 가이드 2장](../../docs/live_demo/GUIDE.md#2장-vm-이-준비됐는지-확인하기)에 따라 암호 있는 시연 전용 SSH 열쇠를 만들고 ssh-agent 에 올린다. 다섯 VM 에 공개키를 등록하고 시연이 끝나면 가이드 6-8 에 따라 등록을 해제한다. 호스트 열쇠는 처음 접속 때 `known_hosts` 에 적는다(accept-new).
 4. sudo 비밀번호는 `push` 의 VM 안 설치에서만 묻는다: 상태 폴더 소유자를 컨테이너 사용자(uid 10001)로 맞추기, gw 는 옛 판정 기록 저장소(gocryptfs) 닫기와 `secure/sealed_audit` 만들기. 대화형 PowerShell 창에서 실행하면 VM 마다 그 자리에서 묻는다(`ssh -t`). 출력을 리디렉션해 창이 없으면 이유를 출력하고 종료 4. 비밀번호는 스크립트·설정에 두지 않는다.
 5. sshd: Ubuntu 기본은 유닉스 소켓 전달 허용이다. `AllowStreamLocalForwarding no|remote` 나 `DisableForwarding yes` 가 있으면 doctor·push 가 알리고 `ui` 를 쓸 수 없다.
 6. PC 의 인터넷은 `build` 에만 필요하다. VM 은 인터넷 없이 설치한다(`docker load`, VM 안 빌드 없음).
@@ -109,6 +110,8 @@ PowerShell 은 ssh·scp·docker 를 부르는 얇은 층이다. 논리는 시험
 ### 단말 화면 전달
 
 term 의 `terminal_ui` 는 `deploy/vm/term/compose.ui.yml` 로 단말 컨테이너의 망 이름공간을 함께 쓰고(`network_mode: service:terminal`, 새 NIC 주소 없음) TCP 대신 유닉스 소켓 `~/n2sf-lab/run/ui/termui.sock`(0660, 그룹 `N2SF_UI_GID` = SSH 사용자 그룹)으로만 듣는다. 폴더 `run/`(0750)과 `run/ui/`(2770)는 SSH 사용자와 그 그룹만 연다. PC 는 기존 NAT SSH 로 그 소켓을 127.0.0.1:<ui_port> 에 전달한다. gw·term 에 방화벽 허용이나 포트 공개를 더하지 않고, TCP 공개 중계 `terminal_ui_gate` 는 VM 에 두지 않는다. docker-compose.yml 에 `terminal_ui` 가 없는 판이면 install 이 이 덮어쓰기를 붙이지 않는다.
+
+단말 화면은 모든 포트에서 `127.0.0.1` 과 `localhost` 를 Host 로 허용한다. 별도 주소가 필요한 환경에서는 `N2SF_UI_ALLOWED_HOSTS` 에 쉼표로 구분한 호스트 이름을 추가할 수 있다. 브라우저가 보낸 Origin 은 Host 의 포트와 요청 스킴까지 일치해야 한다.
 
 ### 묶음과 열쇠
 

@@ -200,8 +200,17 @@ pc "token(단말 화면 토큰 → term1, 관리자 A·B 토큰 → 관리 PC �
 # 4) 단말 화면(L1·L2): live-a 의 termui 가 커밋돼 있을 때만(아니면 건너뛰고 live-c 가 확인)
 if git cat-file -e HEAD:lab/terminal/termui.py 2>/dev/null && git show HEAD:docker-compose.yml 2>/dev/null | grep -q '^  terminal_ui:'; then
   pc "ui(SSH 유닉스 소켓 전달 127.0.0.1:18090)" ui -NoBrowser -Hidden
+  ui_url=http://127.0.0.1:18090
+  # Windows curl 에도 같은 상대 경로를 넘기고 curl 자체 성공 여부를 함께 확인한다.
+  http_status() { curl -sS -m 5 -o "$WORK/ui-check.response" -w '%{http_code}' "$@"; }
+  code=$(http_status "$ui_url/api/info" -H 'Host: demo.invalid') && [ "$code" = 421 ]
+  step "단말 화면 Host 허용 목록" $?
+  code=$(http_status "$ui_url/api/ask" -H 'Content-Type: text/plain' --data '{}') && [ "$code" = 415 ]
+  step "단말 화면 JSON 요청 요구" $?
+  code=$(http_status "$ui_url/api/ask" -H 'Origin: http://127.0.0.1:8090' -H 'Content-Type: application/json' --data '{}') && [ "$code" = 403 ]
+  step "단말 화면 동일 출처 확인" $?
   # 본문은 파일로 넘긴다(Windows curl.exe 는 명령줄의 한글을 ANSI 코드 페이지로 바꿔 UTF-8 JSON 이 깨진다)
-  ask() { printf '%s' "$1" > "$WORK/ask.json"; curl -s -m 180 -X POST "http://127.0.0.1:18090/api/ask" -H 'content-type: application/json' --data-binary @"$WORK/ask.json"; }
+  ask() { printf '%s' "$1" > "$WORK/ask.json"; curl -s -m 180 "$ui_url/api/ask" -H "Origin: $ui_url" -H 'Content-Type: application/json' --data-binary @"$WORK/ask.json"; }
   out=$(ask '{"text":"Please summarize in one sentence why public transport matters."}')
   echo "$out" | grep -q '"action": *"PASS"'; step "L1 단말 화면 정상 질문 → PASS" $?
   if [ "$GPT2" = 1 ] && [ "$GEMMA" = 1 ]; then

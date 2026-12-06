@@ -70,7 +70,11 @@ services:
     build: {context: ., dockerfile: Dockerfile, target: terminal}
     profiles: [termui]
     command: ["python", "-m", "lab.terminal.termui", "--host", "0.0.0.0", "--port", "8090"]  # VM: --uds /run/n2sf-ui/termui.sock
-    environment: {N2SF_TOKEN_FILE: /run/n2sf-ui/token.json, N2SF_UI_GID: "${N2SF_UI_GID:-}", N2SF_UI_DIR: /ui}
+    environment:
+      N2SF_TOKEN_FILE: /run/n2sf-ui/token.json
+      N2SF_UI_GID: "${N2SF_UI_GID:-}"
+      N2SF_UI_DIR: /ui
+      N2SF_UI_ALLOWED_HOSTS: "${N2SF_UI_ALLOWED_HOSTS:-}"
     volumes:
       - "${N2SF_STATE_ROOT:-./state}/terminal:/state:ro"  # terminal 과 같은 단말 상태(발급자 열쇠 없음)
       - "${N2SF_UI_SOCK_DIR:-./run/ui}:/run/n2sf-ui"  # 토큰 파일(호스트가 넣음)과 VM 의 유닉스 소켓

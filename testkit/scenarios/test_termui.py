@@ -88,7 +88,7 @@ def tu(tmp_path, monkeypatch):
     monkeypatch.setenv("N2SF_TOKEN_FILE", str(token_file))
     monkeypatch.setattr(termui, "Terminal", FakeTerminal)
     FakeTerminal.calls, FakeTerminal.reply, FakeTerminal.error = [], reply_pass(), None
-    with TestClient(termui.app) as client:
+    with TestClient(termui.app, base_url="http://127.0.0.1:18090") as client:
         yield client, token_file
 
 
@@ -229,7 +229,57 @@ def test_tu04b_text_at_limit_passes_and_body_size_is_capped(tu):
     big = json.dumps({"text": "a" * (termui.MAX_BODY + 10)})
     r = client.post("/api/ask", content=big, headers={"content-type": "application/json"})
     assert r.status_code == 413
-    assert client.post("/api/ask", content=b"not json").json()["error"]["code"] == "bad_json"
+    assert client.post("/api/ask", content=b"not json", headers={"content-type": "application/json"}).json()["error"]["code"] == "bad_json"
+
+
+@pytest.mark.parametrize(("path", "headers", "status"), [
+    ("/api/info", {"host": "demo.example"}, 421),
+    ("/api/ask", {"content-type": "text/plain"}, 415),
+    ("/api/ask", {}, 415),
+    ("/api/ask", {"content-type": "application/json", "origin": "http://127.0.0.1:8090"}, 403),
+    ("/api/ask", {"content-type": "application/json", "origin": "null"}, 403),
+])
+def test_tu04b_rejects_untrusted_browser_requests(tu, path, headers, status):
+    client, token_file = tu
+    put(token_file, user=jwt(time.time() + 300))
+    response = client.request("POST" if path.endswith("ask") else "GET", path,
+                              content=b'{"text":"hello"}', headers=headers)
+    assert response.status_code == status and not FakeTerminal.calls
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize(("host", "origin"), [
+    ("127.0.0.1:18090", "http://127.0.0.1:18090"),
+    ("localhost:8090", "http://localhost:8090"),
+    ("localhost:80", "http://localhost"),
+])
+def test_tu04c_accepts_same_origin_on_browser_ports(tu, host, origin):
+    client, token_file = tu
+    put(token_file, user=jwt(time.time() + 300))
+    response = client.post("/api/ask", headers={"host": host, "origin": origin,
+                                               "content-type": "application/json; charset=utf-8"},
+                           json={"text": "hello"})
+    assert response.status_code == 200 and len(FakeTerminal.calls) == 1
+
+
+def test_tu04d_adds_configured_hosts_without_replacing_loopback(monkeypatch):
+    from backend.common.service import make_app
+
+    monkeypatch.setenv("N2SF_UI_ALLOWED_HOSTS", " demo.example , ")
+    app = make_app("test", allowed_hosts=termui.allowed_hosts())
+    with TestClient(app) as client:
+        assert client.get("/", headers={"host": "demo.example:8000"}).status_code == 404
+        assert client.get("/", headers={"host": "127.0.0.1:8090"}).status_code == 404
+        assert client.get("/", headers={"host": "www.demo.example"}).status_code == 421
+
+
+def test_ask_cli_converts_escaped_newlines(tu, monkeypatch):
+    from lab.terminal import ask as ask_cli
+
+    monkeypatch.setattr(ask_cli, "Terminal", FakeTerminal)
+    monkeypatch.setattr(sys, "argv", ["ask", "--text", r"first\nsecond"])
+    ask_cli.main()
+    assert FakeTerminal.calls[-1]["text"] == "first\nsecond"
 
 
 # TU05 ------------------------------------------------------------------------------------------------
@@ -252,7 +302,7 @@ def test_tu06_info_masks_terminal_id_and_sets_security_headers(tu, monkeypatch):
     monkeypatch.setattr(config, "TERMINAL_ID", "TERM-LAB-001")
     r = client.get("/api/info")
     info = r.json()
-    assert info["terminal"] == "TERM…001" and "TERM-LAB-001" not in r.text
+    assert info["terminal"] == "TERM…" and "001" not in info["terminal"]
     assert [d["doc_id"] for d in info["documents"]] == ["D-1001", "D-3001"]
     assert {d["doc_id"]: d["grade"] for d in info["documents"]} == {"D-1001": "O", "D-3001": "C"}
     assert info["limits"] == {"text_chars": termui.MAX_TEXT, "docs": termui.MAX_DOCS} and info["model_display"] is True

@@ -232,7 +232,10 @@ def test_gm07_bundle_holds_only_pinned_model_files_and_no_token(tmp_path):
     with tarfile.open(out) as tar:
         names = tar.getnames()
         data = b"".join(tar.extractfile(m).read() for m in tar.getmembers() if m.isfile())
-    assert sorted(names) == sorted(f"lab/models/hf/gemma-3-270m-it/{f}" for f in GEMMA3_FILES)
+        notice = tar.extractfile("lab/models/hf/NOTICE").read().decode("utf-8")
+    assert set(names) == {"lab/models/hf/NOTICE", *(f"lab/models/hf/gemma-3-270m-it/{f}" for f in GEMMA3_FILES)}
+    assert "Gemma is provided under and subject to the Gemma Terms of Use" in notice
+    assert "https://gemma.ai/resources/terms/" in notice
     assert FAKE_TOKEN.encode() not in data
     ws = vm_bundle.weights_status(models)
     assert ws["gemma3"] == {"present": True, "ok": False, "sha256": ws["gemma3"]["sha256"], "revision": PINS["gemma3"].revision,
@@ -269,6 +272,7 @@ def test_gm08b_hf_token_command_saves_from_clipboard_and_never_prints_the_value(
     # 붙여 넣은 블록이 클립보드를 덮으므로 Read-Host 로 기다린 뒤에 클립보드를 읽고, 저장 뒤 비운다
     assert body.index("Read-Host") < body.index("Clipboard]::GetText()") < body.index("Clipboard]::Clear()")
     assert "WriteAllText($file, $t)" in body and "Authorization" in body and "resolve/main/config.json" in body
+    assert body.index("Restrict-File $file") < body.index("WriteAllText($file, $t)")
     for code in ("HTTP 200", "HTTP 401", "HTTP 403"):
         assert code in body
     # 토큰 변수($t)를 화면 출력 줄에 넣지 않는다($tk 는 있음/없음뿐)

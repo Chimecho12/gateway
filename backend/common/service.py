@@ -11,13 +11,17 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from fastapi import FastAPI
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 
 MAX_BODY_BYTES = 512 * 1024
 _BODY_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_AUTHORITY = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?", re.ASCII)
+_DEFAULT_PORT = {"http": 80, "https": 443}
 
 
 class BodyTooLarge(HTTPException):
@@ -115,9 +119,53 @@ class SecurityHeaders:
         await self.app(scope, receive, with_headers)
 
 
-def make_app(title: str, *, max_body: int = MAX_BODY_BYTES, ui_headers: bool = False, **kw: Any) -> FastAPI:
+def _authority(value: str, scheme: str) -> tuple[str, int] | None:
+    match = _AUTHORITY.fullmatch(value.lower())
+    if match is None:
+        return None
+    host, port = match.groups()
+    number = int(port) if port else _DEFAULT_PORT.get(scheme, 0)
+    return (host, number) if 0 < number <= 65535 else None
+
+
+class BrowserOrigin:
+    """Limit HTTP hosts and require an exact origin when a browser sends one."""
+
+    def __init__(self, app: Any, allowed_hosts: tuple[str, ...]) -> None:
+        self.app = app
+        self.allowed_hosts = {host.lower() for host in allowed_hosts}
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        hosts = headers.getlist("host")
+        scheme = scope["scheme"]
+        authority = _authority(hosts[0], scheme) if len(hosts) == 1 else None
+        if authority is None or authority[0] not in self.allowed_hosts:
+            start, body = _reply(421, "host_not_allowed")
+        else:
+            origins = headers.getlist("origin")
+            if not origins:
+                await self.app(scope, receive, send)
+                return
+            origin_scheme, separator, origin_host = origins[0].partition("://")
+            if (len(origins) == 1 and separator and origin_scheme == scheme
+                    and _authority(origin_host, scheme) == authority):
+                await self.app(scope, receive, send)
+                return
+            start, body = _reply(403, "origin_not_allowed")
+        await send(start)
+        await send(body)
+
+
+def make_app(title: str, *, max_body: int = MAX_BODY_BYTES, ui_headers: bool = False,
+             allowed_hosts: tuple[str, ...] | None = None, **kw: Any) -> FastAPI:
     app = FastAPI(title=title, docs_url=None, redoc_url=None, openapi_url=None, **kw)
     app.add_middleware(BodyLimit, max_bytes=max_body)
+    if allowed_hosts is not None:
+        app.add_middleware(BrowserOrigin, allowed_hosts=allowed_hosts)
     if ui_headers:
         app.add_middleware(SecurityHeaders)
     return app
